@@ -14,6 +14,7 @@ import { AutocompleteInput } from '../components/AutocompleteInput';
 import { GeoMap, MapMarkerItem } from '../components/GeoMap';
 import { api } from '../lib/api';
 import { downloadJsonFile, formatDistanceKm, formatDuration, formatIdr } from '../lib/format';
+import { MapStyleTheme } from '../lib/pmtilesStyles';
 import {
   BasemapConfig,
   CustomLayer,
@@ -42,6 +43,7 @@ interface RoutingViewProps {
   onEnableOsm?: () => void;
   rememberedPmtilesName?: string | null;
   onRestoreRememberedPmtiles?: () => void;
+  mapStyleTheme?: MapStyleTheme;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
   onRouteExportReady?: (fn: (() => void) | null) => void;
 }
@@ -62,6 +64,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
   onEnableOsm,
   rememberedPmtilesName,
   onRestoreRememberedPmtiles,
+  mapStyleTheme,
   onNotify,
   onRouteExportReady,
 }) => {
@@ -389,6 +392,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
           onEnableOsm={onEnableOsm}
           rememberedPmtilesName={rememberedPmtilesName}
           onRestoreRememberedPmtiles={onRestoreRememberedPmtiles}
+          mapStyleTheme={mapStyleTheme}
           onMapClick={handleMapClick}
           focusCoord={focusCoord}
         />

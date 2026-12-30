@@ -3,6 +3,7 @@ import { Download, Eye, EyeOff, Plus, Search, Trash2, Upload } from 'lucide-reac
 import { GeoMap } from '../components/GeoMap';
 import { api } from '../lib/api';
 import { CATEGORY_LABELS, formatDistanceKm } from '../lib/format';
+import { MapStyleTheme } from '../lib/pmtilesStyles';
 import {
   BasemapConfig,
   CustomLayer,
@@ -23,6 +24,7 @@ interface LayersGeoJsonViewProps {
   onEnableOsm?: () => void;
   rememberedPmtilesName?: string | null;
   onRestoreRememberedPmtiles?: () => void;
+  mapStyleTheme?: MapStyleTheme;
   onRefreshLayers: () => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
@@ -69,6 +71,7 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   onEnableOsm,
   rememberedPmtilesName,
   onRestoreRememberedPmtiles,
+  mapStyleTheme,
   onRefreshLayers,
   onNotify,
 }) => {
@@ -392,6 +395,8 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
             onEnableOsm={onEnableOsm}
             rememberedPmtilesName={rememberedPmtilesName}
             onRestoreRememberedPmtiles={onRestoreRememberedPmtiles}
+            mapStyleTheme={mapStyleTheme}
+            showSeedLayers={true}
             focusCoord={focusCoord}
           />
         </div>

@@ -20,6 +20,7 @@ import {
   SavedPmtilesHandle,
   supportsFileSystemPicker,
 } from './lib/pmtilesStorage';
+import { MapStyleTheme } from './lib/pmtilesStyles';
 import {
   BasemapConfig,
   CustomLayer,
@@ -79,6 +80,14 @@ export default function App() {
     };
   });
   const [showOsmRaster, setShowOsmRaster] = useState(false);
+  const [mapStyleTheme, setMapStyleTheme] = useState<MapStyleTheme>(() => {
+    try {
+      const saved = localStorage.getItem('andalasgeo-map-style');
+      return saved === 'andalas-light' ? 'andalas-light' : 'osm-bright';
+    } catch {
+      return 'osm-bright';
+    }
+  });
   const [localPmtilesFile, setLocalPmtilesFile] = useState<File | null>(null);
   const [rememberedPmtiles, setRememberedPmtiles] = useState<SavedPmtilesHandle | null>(null);
   const [handleSavedOk, setHandleSavedOk] = useState(false);
@@ -375,6 +384,7 @@ export default function App() {
               onEnableOsm={() => setShowOsmRaster(true)}
               rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
               onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
+              mapStyleTheme={mapStyleTheme}
               onNotify={notify}
               onRouteExportReady={(fn) => setRouteExporter(() => fn)}
             />
@@ -392,6 +402,7 @@ export default function App() {
               onEnableOsm={() => setShowOsmRaster(true)}
               rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
               onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
+              mapStyleTheme={mapStyleTheme}
               onNotify={notify}
             />
           )}
@@ -407,6 +418,7 @@ export default function App() {
               onEnableOsm={() => setShowOsmRaster(true)}
               rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
               onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
+              mapStyleTheme={mapStyleTheme}
               onRefreshLayers={refreshLayers}
               onNotify={notify}
             />
@@ -442,6 +454,26 @@ export default function App() {
                 >
                   <option value="vector-fallback">Vektor Kartografi Jabodetabek (Bawaan)</option>
                   <option value="pmtiles">URL PMTiles Kustom (indonesia.pmtiles)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#475569] mb-1">Style Basemap</label>
+                <select
+                  value={mapStyleTheme}
+                  onChange={(e) => {
+                    const next = e.target.value as MapStyleTheme;
+                    setMapStyleTheme(next);
+                    try {
+                      localStorage.setItem('andalasgeo-map-style', next);
+                    } catch {
+                      // Ignore storage errors
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#E2E8F0] rounded-lg"
+                >
+                  <option value="osm-bright">OSM Bright (Lengkap: Provinsi, Kota, Jalan, POI)</option>
+                  <option value="andalas-light">Andalas Light (Minimal Analitik)</option>
                 </select>
               </div>
 

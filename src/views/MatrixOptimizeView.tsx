@@ -3,6 +3,7 @@ import { Download, Play } from 'lucide-react';
 import { GeoMap, MapMarkerItem } from '../components/GeoMap';
 import { api } from '../lib/api';
 import { downloadJsonFile, formatDistanceKm, formatDuration } from '../lib/format';
+import { MapStyleTheme } from '../lib/pmtilesStyles';
 import {
   BasemapConfig,
   CustomLayer,
@@ -26,6 +27,7 @@ interface MatrixOptimizeViewProps {
   onEnableOsm?: () => void;
   rememberedPmtilesName?: string | null;
   onRestoreRememberedPmtiles?: () => void;
+  mapStyleTheme?: MapStyleTheme;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
@@ -41,6 +43,7 @@ export const MatrixOptimizeView: React.FC<MatrixOptimizeViewProps> = ({
   onEnableOsm,
   rememberedPmtilesName,
   onRestoreRememberedPmtiles,
+  mapStyleTheme,
   onNotify,
 }) => {
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
@@ -310,6 +313,7 @@ export const MatrixOptimizeView: React.FC<MatrixOptimizeViewProps> = ({
             onEnableOsm={onEnableOsm}
             rememberedPmtilesName={rememberedPmtilesName}
             onRestoreRememberedPmtiles={onRestoreRememberedPmtiles}
+            mapStyleTheme={mapStyleTheme}
           />
         </div>
 
