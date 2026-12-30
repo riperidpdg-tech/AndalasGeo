@@ -94,14 +94,14 @@ export default function App() {
   }, [notify]);
 
   const handleSaveBasemap = async () => {
-    if (pmtilesDraftMode === 'pmtiles' && localPmtilesFile && !pmtilesDraftUrl.trim()) {
+    if (pmtilesDraftMode === 'pmtiles' && localPmtilesFile) {
       setBasemapConfig((prev) => ({
         ...prev,
         mode: 'pmtiles',
         tileSourceLabel: `PMTiles Lokal (${localPmtilesFile.name})`,
       }));
       setBasemapModalOpen(false);
-      notify(`Menampilkan ${localPmtilesFile.name} langsung di browser`);
+      notify(`Memuat ${localPmtilesFile.name} langsung di browser`);
       return;
     }
     try {
@@ -302,16 +302,18 @@ export default function App() {
               {pmtilesDraftMode === 'pmtiles' && (
                 <div className="space-y-2.5">
                   <div>
-                    <label className="block text-xs font-medium text-[#475569] mb-1">URL File PMTiles</label>
+                    <label className="block text-xs font-medium text-[#475569] mb-1">
+                      URL File PMTiles {localPmtilesFile ? '(diabaikan saat file lokal aktif)' : ''}
+                    </label>
                     <input
                       type="text"
                       value={pmtilesDraftUrl}
+                      disabled={Boolean(localPmtilesFile)}
                       onChange={(e) => {
                         setPmtilesDraftUrl(e.target.value);
-                        if (localPmtilesFile) setLocalPmtilesFile(null);
                       }}
                       placeholder="/tiles/indonesia.pmtiles atau https://cdn.example.com/indonesia.pmtiles"
-                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg disabled:bg-[#F1F5F9] disabled:text-[#94A3B8]"
                     />
                     <p className="text-[11px] text-[#64748B] mt-1">
                       Status server:{' '}
@@ -333,6 +335,11 @@ export default function App() {
                         setLocalPmtilesFile(file);
                         if (file) {
                           setPmtilesDraftMode('pmtiles');
+                          setBasemapConfig((prev) => ({
+                            ...prev,
+                            mode: 'pmtiles',
+                            tileSourceLabel: `PMTiles Lokal (${file.name})`,
+                          }));
                           notify(`Memuat ${file.name} langsung di browser`);
                         }
                       }}
@@ -340,7 +347,9 @@ export default function App() {
                     />
                     {localPmtilesFile && (
                       <div className="flex items-center justify-between text-[11px] text-[#0F766E] font-mono pt-1">
-                        <span className="truncate">{localPmtilesFile.name}</span>
+                        <span className="truncate">
+                          {localPmtilesFile.name} ({(localPmtilesFile.size / (1024 * 1024)).toFixed(1)} MB)
+                        </span>
                         <button
                           type="button"
                           onClick={() => setLocalPmtilesFile(null)}

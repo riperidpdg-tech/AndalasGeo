@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
-import { FileSource, PMTiles, Protocol } from 'pmtiles';
+import { FileSource, PMTiles, Protocol, TileType } from 'pmtiles';
 import {
   BasemapConfig,
   CustomLayer,
@@ -39,11 +39,11 @@ interface GeoMapProps {
   onEnableOsm?: () => void;
 }
 
-// Register single global PMTiles protocol instance
+// Register single global PMTiles protocol instance with metadata enabled
 let pmtilesProtocol: Protocol | null = null;
 function ensurePmtilesProtocol(): Protocol {
   if (!pmtilesProtocol) {
-    pmtilesProtocol = new Protocol();
+    pmtilesProtocol = new Protocol({ metadata: true });
     maplibregl.addProtocol('pmtiles', pmtilesProtocol.tile);
   }
   return pmtilesProtocol;
@@ -324,14 +324,37 @@ function buildCityLabelElement(text: string, isWater?: boolean): HTMLElement {
 }
 
 const PMTILES_LAYER_IDS = [
+  'pmtiles-raster',
   'pmtiles-earth',
   'pmtiles-landuse',
+  'pmtiles-park',
   'pmtiles-water',
   'pmtiles-waterway',
   'pmtiles-buildings',
+  'pmtiles-roads-casing',
   'pmtiles-roads-minor',
   'pmtiles-roads-major',
+  'pmtiles-boundary',
+  'pmtiles-generic-0',
+  'pmtiles-generic-1',
+  'pmtiles-generic-2',
 ];
+
+const FALLBACK_BASE_LAYER_IDS = [
+  'regions-fill',
+  'regions-outline',
+  'rivers-line',
+  'water-fill',
+  'water-outline',
+];
+
+function setFallbackVisibility(map: MapLibreMap, visible: boolean) {
+  for (const id of FALLBACK_BASE_LAYER_IDS) {
+    if (map.getLayer(id)) {
+      map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+    }
+  }
+}
 
 function removePmtilesLayers(map: MapLibreMap) {
   for (const id of PMTILES_LAYER_IDS) {
@@ -720,7 +743,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     else map.once('style.load', apply);
   }, [showOsmRaster]);
 
-  // Probe & mount PMTiles vector archive (supports both URL & browser-local FileSource!)
+  // Probe & mount PMTiles vector or raster archive (supports both URL & browser-local FileSource!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -729,20 +752,28 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     const applyPmtiles = async () => {
       if (!styleReadyRef.current) return;
       removePmtilesLayers(map);
+      setFallbackVisibility(map, true);
 
       const useLocalFile = Boolean(localPmtilesFile);
-      const wantsPmtiles = useLocalFile || (basemapConfig?.mode === 'pmtiles' && Boolean(basemapConfig.pmtilesUrl?.trim()));
+      const wantsPmtiles =
+        useLocalFile ||
+        (basemapConfig?.mode === 'pmtiles' && Boolean(basemapConfig.pmtilesUrl?.trim()));
 
       if (!wantsPmtiles) {
         setPmtilesStatus({ state: 'idle' });
         return;
       }
 
-      setPmtilesStatus({ state: 'loading', message: 'Memeriksa arsip indonesia.pmtiles...' });
+      setPmtilesStatus({
+        state: 'loading',
+        message: useLocalFile
+          ? `Membaca ${localPmtilesFile!.name}...`
+          : 'Memeriksa arsip indonesia.pmtiles...',
+      });
 
       const protocol = ensurePmtilesProtocol();
       const sourceUrl = useLocalFile
-        ? `local-${localPmtilesFile!.name}-${localPmtilesFile!.size}`
+        ? localPmtilesFile!.name
         : resolvePmtilesAbsoluteUrl(basemapConfig!.pmtilesUrl);
 
       try {
@@ -754,25 +785,87 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         const header = await archive.getHeader();
         const metadata = (await archive.getMetadata().catch(() => ({}))) as {
           vector_layers?: Array<{ id: string }>;
+          name?: string;
         };
 
         if (cancelled || !styleReadyRef.current) return;
 
+        // Register archive in protocol using exact key returned by archive.source.getKey()
+        const archiveKey = archive.source.getKey();
         protocol.add(archive);
-        const layerNames = new Set((metadata.vector_layers || []).map((vl) => vl.id));
 
         const beforeId = map.getLayer('network-arteri-casing')
           ? 'network-arteri-casing'
           : undefined;
 
+        const isVector =
+          header.tileType === TileType.Mvt ||
+          header.tileType === TileType.Mlt ||
+          header.tileType === TileType.Unknown;
+
+        const hasValidBounds =
+          Number.isFinite(header.minLon) &&
+          Number.isFinite(header.maxLon) &&
+          Number.isFinite(header.minLat) &&
+          Number.isFinite(header.maxLat) &&
+          header.maxLon > header.minLon &&
+          header.maxLat > header.minLat;
+
+        const safeBounds: [number, number, number, number] | undefined = hasValidBounds
+          ? [
+              Math.max(-180, header.minLon),
+              Math.max(-85, header.minLat),
+              Math.min(180, header.maxLon),
+              Math.min(85, header.maxLat),
+            ]
+          : undefined;
+
+        if (!isVector) {
+          // Raster PMTiles (PNG / JPEG / WebP / AVIF)
+          map.addSource('andalas-pmtiles', {
+            type: 'raster',
+            url: `pmtiles://${archiveKey}`,
+            tileSize: 256,
+            minzoom: header.minZoom,
+            maxzoom: header.maxZoom,
+            ...(safeBounds ? { bounds: safeBounds } : {}),
+          });
+          map.addLayer(
+            {
+              id: 'pmtiles-raster',
+              type: 'raster',
+              source: 'andalas-pmtiles',
+              paint: { 'raster-opacity': 1 },
+            },
+            beforeId
+          );
+          if (map.getZoom() < header.minZoom) {
+            map.setZoom(header.minZoom);
+          }
+          setFallbackVisibility(map, false);
+          setPmtilesStatus({
+            state: 'active',
+            message: `PMTiles Raster aktif (${useLocalFile ? localPmtilesFile!.name : 'URL'} · z${header.minZoom}–z${header.maxZoom})`,
+          });
+          return;
+        }
+
+        // Vector PMTiles (MVT / MLT)
         map.addSource('andalas-pmtiles', {
           type: 'vector',
-          url: `pmtiles://${useLocalFile ? archive.source.getKey() : sourceUrl}`,
+          url: `pmtiles://${archiveKey}`,
           minzoom: header.minZoom,
           maxzoom: header.maxZoom,
+          ...(safeBounds ? { bounds: safeBounds } : {}),
         });
 
-        // Schema-aware styling (supports Protomaps v3/v4 AND OpenMapTiles/Planetiler)
+        const vectorLayerIds = (metadata.vector_layers || []).map((vl) => vl.id);
+        const layerNames = new Set(vectorLayerIds);
+        let addedCount = 0;
+
+        // Hide opaque offline regional polygons so real PMTiles vector geometry shines through
+        setFallbackVisibility(map, false);
+
         if (layerNames.has('earth')) {
           map.addLayer(
             {
@@ -784,6 +877,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
             },
             beforeId
           );
+          addedCount += 1;
         }
 
         const landuseLayer = layerNames.has('landuse')
@@ -798,10 +892,25 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'fill',
               source: 'andalas-pmtiles',
               'source-layer': landuseLayer,
-              paint: { 'fill-color': '#E2E8F0', 'fill-opacity': 0.35 },
+              paint: { 'fill-color': '#E2E8F0', 'fill-opacity': 0.45 },
             },
             beforeId
           );
+          addedCount += 1;
+        }
+
+        if (layerNames.has('park') || layerNames.has('natural')) {
+          map.addLayer(
+            {
+              id: 'pmtiles-park',
+              type: 'fill',
+              source: 'andalas-pmtiles',
+              'source-layer': layerNames.has('park') ? 'park' : 'natural',
+              paint: { 'fill-color': '#DCFCE7', 'fill-opacity': 0.6 },
+            },
+            beforeId
+          );
+          addedCount += 1;
         }
 
         if (layerNames.has('water')) {
@@ -811,10 +920,11 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'fill',
               source: 'andalas-pmtiles',
               'source-layer': 'water',
-              paint: { 'fill-color': '#BFDBFE', 'fill-opacity': 0.9 },
+              paint: { 'fill-color': '#BFDBFE', 'fill-opacity': 0.95 },
             },
             beforeId
           );
+          addedCount += 1;
         }
 
         if (layerNames.has('waterway')) {
@@ -828,6 +938,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
             },
             beforeId
           );
+          addedCount += 1;
         }
 
         const buildingLayer = layerNames.has('buildings')
@@ -843,10 +954,11 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               source: 'andalas-pmtiles',
               'source-layer': buildingLayer,
               minzoom: 12,
-              paint: { 'fill-color': '#CBD5E1', 'fill-opacity': 0.45 },
+              paint: { 'fill-color': '#CBD5E1', 'fill-opacity': 0.55 },
             },
             beforeId
           );
+          addedCount += 1;
         }
 
         const roadLayer = layerNames.has('roads')
@@ -857,11 +969,21 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         if (roadLayer) {
           map.addLayer(
             {
+              id: 'pmtiles-roads-casing',
+              type: 'line',
+              source: 'andalas-pmtiles',
+              'source-layer': roadLayer,
+              paint: { 'line-color': '#94A3B8', 'line-width': 1.8, 'line-opacity': 0.45 },
+            },
+            beforeId
+          );
+          map.addLayer(
+            {
               id: 'pmtiles-roads-minor',
               type: 'line',
               source: 'andalas-pmtiles',
               'source-layer': roadLayer,
-              paint: { 'line-color': '#FFFFFF', 'line-width': 1.2, 'line-opacity': 0.85 },
+              paint: { 'line-color': '#FFFFFF', 'line-width': 1.1, 'line-opacity': 0.95 },
             },
             beforeId
           );
@@ -871,31 +993,98 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'line',
               source: 'andalas-pmtiles',
               'source-layer': roadLayer,
-              minzoom: 8,
-              paint: { 'line-color': '#94A3B8', 'line-width': 0.7, 'line-opacity': 0.6 },
+              minzoom: 6,
+              paint: { 'line-color': '#64748B', 'line-width': 0.85, 'line-opacity': 0.65 },
             },
             beforeId
           );
+          addedCount += 1;
         }
+
+        const boundaryLayer = layerNames.has('boundaries')
+          ? 'boundaries'
+          : layerNames.has('boundary')
+            ? 'boundary'
+            : null;
+        if (boundaryLayer) {
+          map.addLayer(
+            {
+              id: 'pmtiles-boundary',
+              type: 'line',
+              source: 'andalas-pmtiles',
+              'source-layer': boundaryLayer,
+              paint: {
+                'line-color': '#94A3B8',
+                'line-width': 0.9,
+                'line-dasharray': [2, 2],
+                'line-opacity': 0.7,
+              },
+            },
+            beforeId
+          );
+          addedCount += 1;
+        }
+
+        // Generic fallback for custom vector schemas so something visible always renders
+        if (addedCount === 0 && vectorLayerIds.length > 0) {
+          vectorLayerIds.slice(0, 3).forEach((vlName, idx) => {
+            map.addLayer(
+              {
+                id: `pmtiles-generic-${idx}`,
+                type: 'line',
+                source: 'andalas-pmtiles',
+                'source-layer': vlName,
+                paint: {
+                  'line-color': idx === 0 ? '#64748B' : '#94A3B8',
+                  'line-width': idx === 0 ? 1.2 : 0.8,
+                  'line-opacity': 0.75,
+                },
+              },
+              beforeId
+            );
+          });
+        }
+
+        // If archive bounds do not overlap Jabodetabek, smoothly pan to the archive center
+        const overlapsJabodetabek =
+          header.minLon <= 107.25 &&
+          header.maxLon >= 106.45 &&
+          header.minLat <= -5.95 &&
+          header.maxLat >= -6.75;
+        if (!overlapsJabodetabek && header.maxLon > header.minLon && header.maxLat > header.minLat) {
+          map.fitBounds(
+            [
+              [header.minLon, header.minLat],
+              [header.maxLon, header.maxLat],
+            ],
+            { padding: 32, duration: 500 }
+          );
+        }
+
+        const layerSummary =
+          vectorLayerIds.length > 0
+            ? ` · ${vectorLayerIds.length} layer (${vectorLayerIds.slice(0, 4).join(', ')})`
+            : '';
 
         setPmtilesStatus({
           state: 'active',
-          message: `PMTiles aktif (${useLocalFile ? localPmtilesFile!.name : 'URL'} · z${header.minZoom}–z${header.maxZoom})`,
+          message: `PMTiles aktif (${useLocalFile ? localPmtilesFile!.name : 'URL'} · z${header.minZoom}–z${header.maxZoom}${layerSummary})`,
         });
       } catch (err) {
         if (cancelled) return;
+        setFallbackVisibility(map, true);
         const rawReason = err instanceof Error ? err.message : 'Arsip tidak dapat dibaca';
         const isWrongMagic = /wrong magic number/i.test(rawReason);
         const isDataPath = !useLocalFile && /^\/data\//i.test(basemapConfig?.pmtilesUrl || '');
         const hint = isDataPath
           ? 'Gunakan URL "/tiles/indonesia.pmtiles" (bukan "/data/indonesia.pmtiles"), lalu simpan file fisik di folder data/indonesia.pmtiles.'
           : isWrongMagic
-            ? 'Server mengembalikan HTML/bukan file biner PMTiles yang valid. Pastikan file tersedia di data/indonesia.pmtiles atau gunakan URL HTTPS PMTiles.'
+            ? 'Server/file mengembalikan HTML atau bukan arsip biner PMTiles yang valid.'
             : rawReason;
         setPmtilesStatus({
           state: 'error',
           message: useLocalFile
-            ? `File PMTiles tidak valid: ${hint}`
+            ? `File PMTiles lokal tidak valid: ${hint}`
             : `PMTiles "${basemapConfig?.pmtilesUrl}" belum tersedia. ${hint} Menampilkan basemap Jabodetabek bawaan.`,
         });
       }
