@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -12,6 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './lib/api';
+import {
+  clearSavedPmtilesHandle,
+  getSavedPmtilesHandle,
+  pickAndSavePmtilesHandle,
+  readHandleIfPermitted,
+  SavedPmtilesHandle,
+  supportsFileSystemPicker,
+} from './lib/pmtilesStorage';
 import {
   BasemapConfig,
   CustomLayer,
@@ -54,6 +62,9 @@ export default function App() {
   });
   const [showOsmRaster, setShowOsmRaster] = useState(false);
   const [localPmtilesFile, setLocalPmtilesFile] = useState<File | null>(null);
+  const [rememberedPmtiles, setRememberedPmtiles] = useState<SavedPmtilesHandle | null>(null);
+  const [handleSavedOk, setHandleSavedOk] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [basemapModalOpen, setBasemapModalOpen] = useState(false);
   const [pmtilesDraftUrl, setPmtilesDraftUrl] = useState('');
   const [pmtilesDraftMode, setPmtilesDraftMode] = useState<'vector-fallback' | 'pmtiles'>('vector-fallback');
@@ -91,6 +102,75 @@ export default function App() {
       .catch(() => {
         notify('Gagal terhubung ke server AndalasGeo', 'error');
       });
+
+    // Try restoring remembered local PMTiles handle from IndexedDB
+    getSavedPmtilesHandle().then(async (saved) => {
+      if (!saved) return;
+      const file = await readHandleIfPermitted(saved, false);
+      if (file) {
+        setLocalPmtilesFile(file);
+        setRememberedPmtiles(saved);
+        setHandleSavedOk(true);
+        setPmtilesDraftMode('pmtiles');
+        setBasemapConfig((prev) => ({
+          ...prev,
+          mode: 'pmtiles',
+          tileSourceLabel: `PMTiles Lokal (${file.name})`,
+        }));
+      } else {
+        setRememberedPmtiles(saved);
+      }
+    });
+  }, [notify]);
+
+  const handleRestoreRememberedPmtiles = useCallback(async () => {
+    if (!rememberedPmtiles) return;
+    const file = await readHandleIfPermitted(rememberedPmtiles, true);
+    if (!file) {
+      notify('Izin baca file lokal ditolak atau file dipindahkan. Pilih ulang file.', 'error');
+      return;
+    }
+    setLocalPmtilesFile(file);
+    setHandleSavedOk(true);
+    setPmtilesDraftMode('pmtiles');
+    setBasemapConfig((prev) => ({
+      ...prev,
+      mode: 'pmtiles',
+      tileSourceLabel: `PMTiles Lokal (${file.name})`,
+    }));
+    notify(`Memulihkan ${file.name} langsung di browser`);
+  }, [rememberedPmtiles, notify]);
+
+  const handlePickPersistentLocalFile = useCallback(async () => {
+    if (!supportsFileSystemPicker()) {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const picked = await pickAndSavePmtilesHandle();
+      if (!picked) return;
+      setLocalPmtilesFile(picked.file);
+      setHandleSavedOk(picked.saved);
+      if (picked.saved) {
+        const saved = await getSavedPmtilesHandle();
+        setRememberedPmtiles(saved);
+      }
+      setPmtilesDraftMode('pmtiles');
+      setBasemapConfig((prev) => ({
+        ...prev,
+        mode: 'pmtiles',
+        tileSourceLabel: `PMTiles Lokal (${picked.file.name})`,
+      }));
+      notify(
+        picked.saved
+          ? `Memuat ${picked.file.name} (referensi disimpan di browser)`
+          : `Memuat ${picked.file.name} langsung di browser`
+      );
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      // Fallback smoothly inside restricted iframes (e.g. SecurityError)
+      fileInputRef.current?.click();
+    }
   }, [notify]);
 
   const handleSaveBasemap = async () => {
@@ -233,6 +313,8 @@ export default function App() {
               showOsmRaster={showOsmRaster}
               onOpenBasemapModal={() => setBasemapModalOpen(true)}
               onEnableOsm={() => setShowOsmRaster(true)}
+              rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
+              onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
               onNotify={notify}
               onRouteExportReady={(fn) => setRouteExporter(() => fn)}
             />
@@ -248,6 +330,8 @@ export default function App() {
               showOsmRaster={showOsmRaster}
               onOpenBasemapModal={() => setBasemapModalOpen(true)}
               onEnableOsm={() => setShowOsmRaster(true)}
+              rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
+              onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
               onNotify={notify}
             />
           )}
@@ -261,6 +345,8 @@ export default function App() {
               showOsmRaster={showOsmRaster}
               onOpenBasemapModal={() => setBasemapModalOpen(true)}
               onEnableOsm={() => setShowOsmRaster(true)}
+              rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
+              onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
               onRefreshLayers={refreshLayers}
               onNotify={notify}
             />
@@ -325,14 +411,36 @@ export default function App() {
                     </p>
                   </div>
 
-                  <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-1.5">
-                    <div className="text-xs font-medium text-[#0F172A]">Atau buka file .pmtiles lokal (tanpa upload)</div>
+                  <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2">
+                    <div className="text-xs font-medium text-[#0F172A]">
+                      Atau buka file .pmtiles lokal (tanpa upload)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handlePickPersistentLocalFile()}
+                        className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-[#0F766E] text-white hover:bg-[#115E59]"
+                      >
+                        Pilih File .pmtiles
+                      </button>
+                      {!localPmtilesFile && rememberedPmtiles && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreRememberedPmtiles()}
+                          className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-[#0369A1] text-white hover:bg-[#075985]"
+                        >
+                          Pulihkan {rememberedPmtiles.name}
+                        </button>
+                      )}
+                    </div>
                     <input
+                      ref={fileInputRef}
                       type="file"
                       accept=".pmtiles"
                       onChange={(e) => {
                         const file = e.target.files?.[0] || null;
                         setLocalPmtilesFile(file);
+                        setHandleSavedOk(false);
                         if (file) {
                           setPmtilesDraftMode('pmtiles');
                           setBasemapConfig((prev) => ({
@@ -343,22 +451,33 @@ export default function App() {
                           notify(`Memuat ${file.name} langsung di browser`);
                         }
                       }}
-                      className="block w-full text-[11px] text-[#475569] file:mr-2.5 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-medium file:bg-[#0F766E] file:text-white hover:file:bg-[#115E59] cursor-pointer"
+                      className="hidden"
                     />
                     {localPmtilesFile && (
-                      <div className="flex items-center justify-between text-[11px] text-[#0F766E] font-mono pt-1">
+                      <div className="flex items-center justify-between text-[11px] text-[#0F766E] font-mono pt-0.5">
                         <span className="truncate">
                           {localPmtilesFile.name} ({(localPmtilesFile.size / (1024 * 1024)).toFixed(1)} MB)
                         </span>
                         <button
                           type="button"
-                          onClick={() => setLocalPmtilesFile(null)}
-                          className="text-[#64748B] hover:text-[#DC2626] font-sans ml-2"
+                          onClick={() => {
+                            setLocalPmtilesFile(null);
+                            setRememberedPmtiles(null);
+                            setHandleSavedOk(false);
+                            if (fileInputRef.current) fileInputRef.current.value = '';
+                            void clearSavedPmtilesHandle();
+                          }}
+                          className="text-[#64748B] hover:text-[#DC2626] font-sans ml-2 shrink-0"
                         >
                           Hapus
                         </button>
                       </div>
                     )}
+                    <p className="text-[11px] text-[#64748B] leading-snug">
+                      {handleSavedOk
+                        ? 'Referensi file disimpan di browser agar bisa dipulihkan cepat setelah refresh.'
+                        : 'Catatan: browser tidak menyimpan akses file lokal setelah refresh tanpa izin File System Access API atau file ditaruh di folder data/indonesia.pmtiles pada server.'}
+                    </p>
                   </div>
                 </div>
               )}

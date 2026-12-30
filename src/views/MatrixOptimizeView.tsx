@@ -24,6 +24,8 @@ interface MatrixOptimizeViewProps {
   showOsmRaster: boolean;
   onOpenBasemapModal?: () => void;
   onEnableOsm?: () => void;
+  rememberedPmtilesName?: string | null;
+  onRestoreRememberedPmtiles?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
@@ -37,6 +39,8 @@ export const MatrixOptimizeView: React.FC<MatrixOptimizeViewProps> = ({
   showOsmRaster,
   onOpenBasemapModal,
   onEnableOsm,
+  rememberedPmtilesName,
+  onRestoreRememberedPmtiles,
   onNotify,
 }) => {
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
@@ -304,6 +308,8 @@ export const MatrixOptimizeView: React.FC<MatrixOptimizeViewProps> = ({
             showOsmRaster={showOsmRaster}
             onOpenBasemapModal={onOpenBasemapModal}
             onEnableOsm={onEnableOsm}
+            rememberedPmtilesName={rememberedPmtilesName}
+            onRestoreRememberedPmtiles={onRestoreRememberedPmtiles}
           />
         </div>
 

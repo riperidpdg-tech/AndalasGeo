@@ -40,6 +40,8 @@ interface RoutingViewProps {
   showOsmRaster: boolean;
   onOpenBasemapModal?: () => void;
   onEnableOsm?: () => void;
+  rememberedPmtilesName?: string | null;
+  onRestoreRememberedPmtiles?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
   onRouteExportReady?: (fn: (() => void) | null) => void;
 }
@@ -58,6 +60,8 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
   showOsmRaster,
   onOpenBasemapModal,
   onEnableOsm,
+  rememberedPmtilesName,
+  onRestoreRememberedPmtiles,
   onNotify,
   onRouteExportReady,
 }) => {
@@ -382,6 +386,8 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
           showOsmRaster={showOsmRaster}
           onOpenBasemapModal={onOpenBasemapModal}
           onEnableOsm={onEnableOsm}
+          rememberedPmtilesName={rememberedPmtilesName}
+          onRestoreRememberedPmtiles={onRestoreRememberedPmtiles}
           onMapClick={handleMapClick}
           focusCoord={focusCoord}
         />

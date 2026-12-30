@@ -21,6 +21,8 @@ interface LayersGeoJsonViewProps {
   showOsmRaster: boolean;
   onOpenBasemapModal?: () => void;
   onEnableOsm?: () => void;
+  rememberedPmtilesName?: string | null;
+  onRestoreRememberedPmtiles?: () => void;
   onRefreshLayers: () => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
@@ -65,6 +67,8 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   showOsmRaster,
   onOpenBasemapModal,
   onEnableOsm,
+  rememberedPmtilesName,
+  onRestoreRememberedPmtiles,
   onRefreshLayers,
   onNotify,
 }) => {
@@ -386,6 +390,8 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
             showOsmRaster={showOsmRaster}
             onOpenBasemapModal={onOpenBasemapModal}
             onEnableOsm={onEnableOsm}
+            rememberedPmtilesName={rememberedPmtilesName}
+            onRestoreRememberedPmtiles={onRestoreRememberedPmtiles}
             focusCoord={focusCoord}
           />
         </div>

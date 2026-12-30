@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { FileSource, PMTiles, Protocol, TileType } from 'pmtiles';
 import {
   BasemapConfig,
@@ -37,6 +38,17 @@ interface GeoMapProps {
   focusCoord?: { lng: number; lat: number; zoom?: number } | null;
   onOpenBasemapModal?: () => void;
   onEnableOsm?: () => void;
+  rememberedPmtilesName?: string | null;
+  onRestoreRememberedPmtiles?: () => void;
+}
+
+// Configure MapLibre GL v6 Web Worker URL explicitly for Vite dev & prod bundles
+let workerConfigured = false;
+function ensureMapLibreWorker() {
+  if (!workerConfigured) {
+    maplibregl.setWorkerUrl(workerUrl);
+    workerConfigured = true;
+  }
 }
 
 // Register single global PMTiles protocol instance with metadata enabled
@@ -327,12 +339,15 @@ const PMTILES_LAYER_IDS = [
   'pmtiles-raster',
   'pmtiles-earth',
   'pmtiles-landuse',
+  'pmtiles-landcover',
   'pmtiles-park',
   'pmtiles-water',
   'pmtiles-waterway',
+  'pmtiles-aeroway',
   'pmtiles-buildings',
   'pmtiles-roads-casing',
   'pmtiles-roads-minor',
+  'pmtiles-roads-primary',
   'pmtiles-roads-major',
   'pmtiles-boundary',
   'pmtiles-generic-0',
@@ -383,6 +398,8 @@ export const GeoMap: React.FC<GeoMapProps> = ({
   focusCoord,
   onOpenBasemapModal,
   onEnableOsm,
+  rememberedPmtilesName = null,
+  onRestoreRememberedPmtiles,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -640,6 +657,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
   // Initialize MapLibre once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    ensureMapLibreWorker();
     ensurePmtilesProtocol();
 
     const map = new maplibregl.Map({
@@ -670,8 +688,15 @@ export const GeoMap: React.FC<GeoMapProps> = ({
       );
     });
 
-    map.on('error', () => {
-      // Suppress uncaught MapLibre tile/font network errors so core route canvas stays alive
+    map.on('error', (e: { sourceId?: string; error?: { message?: string } }) => {
+      if (e?.sourceId === 'andalas-pmtiles') {
+        const msg = e.error?.message || 'Gagal merender tile PMTiles';
+        setFallbackVisibility(map, true);
+        setPmtilesStatus({
+          state: 'error',
+          message: `Tile PMTiles gagal dimuat: ${msg}. Menampilkan basemap Jabodetabek bawaan.`,
+        });
+      }
     });
 
     const onReady = () => {
@@ -880,19 +905,51 @@ export const GeoMap: React.FC<GeoMapProps> = ({
           addedCount += 1;
         }
 
-        const landuseLayer = layerNames.has('landuse')
-          ? 'landuse'
-          : layerNames.has('landcover')
-            ? 'landcover'
-            : null;
-        if (landuseLayer) {
+        if (layerNames.has('landcover')) {
+          map.addLayer(
+            {
+              id: 'pmtiles-landcover',
+              type: 'fill',
+              source: 'andalas-pmtiles',
+              'source-layer': 'landcover',
+              paint: {
+                'fill-color': [
+                  'match',
+                  ['get', 'class'],
+                  'wood', '#DCFCE7',
+                  'grass', '#E6F4EA',
+                  'wetland', '#DBEAFE',
+                  'sand', '#FEF3C7',
+                  '#EBF0F5',
+                ],
+                'fill-opacity': 0.7,
+              },
+            },
+            beforeId
+          );
+          addedCount += 1;
+        }
+
+        if (layerNames.has('landuse')) {
           map.addLayer(
             {
               id: 'pmtiles-landuse',
               type: 'fill',
               source: 'andalas-pmtiles',
-              'source-layer': landuseLayer,
-              paint: { 'fill-color': '#E2E8F0', 'fill-opacity': 0.45 },
+              'source-layer': 'landuse',
+              paint: {
+                'fill-color': [
+                  'match',
+                  ['get', 'class'],
+                  'residential', '#E8EDF2',
+                  'commercial', '#ECEFF4',
+                  'industrial', '#E2E8F0',
+                  'cemetery', '#E2EFE6',
+                  'hospital', '#FDECEC',
+                  '#E8EEF4',
+                ],
+                'fill-opacity': 0.65,
+              },
             },
             beforeId
           );
@@ -906,7 +963,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'fill',
               source: 'andalas-pmtiles',
               'source-layer': layerNames.has('park') ? 'park' : 'natural',
-              paint: { 'fill-color': '#DCFCE7', 'fill-opacity': 0.6 },
+              paint: { 'fill-color': '#D1FAE5', 'fill-opacity': 0.75 },
             },
             beforeId
           );
@@ -920,7 +977,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'fill',
               source: 'andalas-pmtiles',
               'source-layer': 'water',
-              paint: { 'fill-color': '#BFDBFE', 'fill-opacity': 0.95 },
+              paint: { 'fill-color': '#BFDBFE', 'fill-opacity': 1 },
             },
             beforeId
           );
@@ -934,7 +991,21 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'line',
               source: 'andalas-pmtiles',
               'source-layer': 'waterway',
-              paint: { 'line-color': '#93C5FD', 'line-width': 1.2 },
+              paint: { 'line-color': '#93C5FD', 'line-width': 1.3 },
+            },
+            beforeId
+          );
+          addedCount += 1;
+        }
+
+        if (layerNames.has('aeroway')) {
+          map.addLayer(
+            {
+              id: 'pmtiles-aeroway',
+              type: 'line',
+              source: 'andalas-pmtiles',
+              'source-layer': 'aeroway',
+              paint: { 'line-color': '#CBD5E1', 'line-width': 2.2 },
             },
             beforeId
           );
@@ -954,7 +1025,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               source: 'andalas-pmtiles',
               'source-layer': buildingLayer,
               minzoom: 12,
-              paint: { 'fill-color': '#CBD5E1', 'fill-opacity': 0.55 },
+              paint: { 'fill-color': '#CBD5E1', 'fill-opacity': 0.65 },
             },
             beforeId
           );
@@ -967,13 +1038,25 @@ export const GeoMap: React.FC<GeoMapProps> = ({
             ? 'transportation'
             : null;
         if (roadLayer) {
+          const isOmt = roadLayer === 'transportation';
           map.addLayer(
             {
               id: 'pmtiles-roads-casing',
               type: 'line',
               source: 'andalas-pmtiles',
               'source-layer': roadLayer,
-              paint: { 'line-color': '#94A3B8', 'line-width': 1.8, 'line-opacity': 0.45 },
+              paint: {
+                'line-color': '#94A3B8',
+                'line-width': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  6, 0.5,
+                  10, 1.4,
+                  14, 3.6,
+                ],
+                'line-opacity': 0.48,
+              },
             },
             beforeId
           );
@@ -983,21 +1066,79 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               type: 'line',
               source: 'andalas-pmtiles',
               'source-layer': roadLayer,
-              paint: { 'line-color': '#FFFFFF', 'line-width': 1.1, 'line-opacity': 0.95 },
+              paint: {
+                'line-color': '#FFFFFF',
+                'line-width': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  8, 0.6,
+                  12, 1.2,
+                  14, 2.4,
+                ],
+                'line-opacity': 0.95,
+              },
             },
             beforeId
           );
-          map.addLayer(
-            {
-              id: 'pmtiles-roads-major',
-              type: 'line',
-              source: 'andalas-pmtiles',
-              'source-layer': roadLayer,
-              minzoom: 6,
-              paint: { 'line-color': '#64748B', 'line-width': 0.85, 'line-opacity': 0.65 },
-            },
-            beforeId
-          );
+          if (isOmt) {
+            map.addLayer(
+              {
+                id: 'pmtiles-roads-primary',
+                type: 'line',
+                source: 'andalas-pmtiles',
+                'source-layer': roadLayer,
+                filter: ['in', ['get', 'class'], ['literal', ['primary', 'secondary', 'trunk']]],
+                paint: {
+                  'line-color': '#CBD5E1',
+                  'line-width': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    6, 0.8,
+                    11, 1.6,
+                    14, 3.0,
+                  ],
+                  'line-opacity': 0.9,
+                },
+              },
+              beforeId
+            );
+            map.addLayer(
+              {
+                id: 'pmtiles-roads-major',
+                type: 'line',
+                source: 'andalas-pmtiles',
+                'source-layer': roadLayer,
+                filter: ['==', ['get', 'class'], 'motorway'],
+                paint: {
+                  'line-color': '#F59E0B',
+                  'line-width': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    5, 0.9,
+                    10, 2.0,
+                    14, 3.4,
+                  ],
+                  'line-opacity': 0.85,
+                },
+              },
+              beforeId
+            );
+          } else {
+            map.addLayer(
+              {
+                id: 'pmtiles-roads-major',
+                type: 'line',
+                source: 'andalas-pmtiles',
+                'source-layer': roadLayer,
+                minzoom: 6,
+                paint: { 'line-color': '#64748B', 'line-width': 0.9, 'line-opacity': 0.7 },
+              },
+              beforeId
+            );
+          }
           addedCount += 1;
         }
 
@@ -1150,7 +1291,16 @@ export const GeoMap: React.FC<GeoMapProps> = ({
       {pmtilesStatus.state === 'error' && (
         <div className="absolute top-3 left-3 max-w-md bg-white/95 border border-[#F59E0B]/50 rounded-lg shadow-sm px-3 py-2 text-xs text-[#0F172A] flex flex-col gap-2">
           <div className="leading-snug text-[#334155]">{pmtilesStatus.message}</div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {rememberedPmtilesName && onRestoreRememberedPmtiles && (
+              <button
+                type="button"
+                onClick={onRestoreRememberedPmtiles}
+                className="px-2.5 py-1 text-[11px] font-medium bg-[#0369A1] text-white rounded hover:bg-[#075985] whitespace-nowrap"
+              >
+                Pulihkan {rememberedPmtilesName}
+              </button>
+            )}
             {onEnableOsm && !showOsmRaster && (
               <button
                 type="button"
@@ -1170,6 +1320,21 @@ export const GeoMap: React.FC<GeoMapProps> = ({
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {pmtilesStatus.state === 'idle' && rememberedPmtilesName && onRestoreRememberedPmtiles && (
+        <div className="absolute top-3 left-3 max-w-md bg-white/95 border border-[#CBD5E1] rounded-lg shadow-sm px-3 py-2 text-xs text-[#0F172A] flex items-center gap-2.5">
+          <span className="text-[#334155] truncate">
+            File lokal terakhir: <span className="font-mono font-medium">{rememberedPmtilesName}</span>
+          </span>
+          <button
+            type="button"
+            onClick={onRestoreRememberedPmtiles}
+            className="px-2.5 py-1 text-[11px] font-medium bg-[#0F766E] text-white rounded hover:bg-[#115E59] whitespace-nowrap shrink-0"
+          >
+            Aktifkan lagi
+          </button>
         </div>
       )}
 
