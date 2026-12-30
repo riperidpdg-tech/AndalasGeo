@@ -88,6 +88,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
         });
         setRoute(res);
       } catch (err) {
+        setRoute(null);
         onNotify(err instanceof Error ? err.message : 'Gagal menghitung rute', 'error');
       } finally {
         setLoading(false);
@@ -329,7 +330,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
               </div>
               <div className="flex items-center justify-between text-[11px] text-[#64748B] font-mono tabular-nums">
                 <span>
-                  {route.tollSegments} segmen tol · {route.cacheHit ? 'Cache HIT' : 'Hitung baru'} · {route.computeTimeMs} ms
+                  {route.engine === 'osrm-road-graph' ? 'Jalan OSM (OSRM)' : 'Graf Demo Jabodetabek'} · {route.tollSegments} tol · {route.cacheHit ? 'HIT' : 'Baru'} · {route.computeTimeMs} ms
                 </span>
                 <button
                   type="button"
@@ -450,14 +451,18 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
               <span className="w-3 h-0.5 bg-[#0F766E] inline-block" />
               Rute Aktif
             </span>
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="w-3 h-0.5 bg-[#F59E0B] inline-block" />
-              Ruas Tol
-            </span>
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="w-3 h-0.5 bg-[#94A3B8] inline-block" />
-              Jalan Arteri
-            </span>
+            {basemapConfig.mode !== 'pmtiles' && !localPmtilesFile && (
+              <>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="w-3 h-0.5 bg-[#F59E0B] inline-block" />
+                  Ruas Tol
+                </span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="w-3 h-0.5 bg-[#94A3B8] inline-block" />
+                  Jalan Arteri
+                </span>
+              </>
+            )}
           </div>
         )}
       </div>

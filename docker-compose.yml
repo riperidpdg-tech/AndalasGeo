@@ -12,8 +12,10 @@ services:
       DATABASE_URL: postgres://andalas:${POSTGRES_PASSWORD:-andalas_dev_pass}@postgis:5432/andalasgeo
       REDIS_URL: redis://redis:6379
       EVENT_BROKER_URL: nats://nats:4222
+      PMTILES_DIR: /data
       PMTILES_URL: /tiles/indonesia.pmtiles
       OSM_PBF_PATH: /data/indonesia.osm.pbf
+      OSRM_URL: ${OSRM_URL:-https://router.project-osrm.org}
     volumes:
       - ./data:/data:ro
     depends_on:

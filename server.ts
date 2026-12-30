@@ -26,6 +26,7 @@ async function startServer() {
       if (
         req.path.startsWith('/api/') ||
         req.path.startsWith('/tiles/') ||
+        req.path.startsWith('/data/') ||
         req.path === '/metrics' ||
         req.path === '/health'
       ) {

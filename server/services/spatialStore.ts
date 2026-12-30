@@ -93,6 +93,27 @@ export class SpatialStore {
         best = poi;
       }
     }
+    if (bestDist > 30000) {
+      return {
+        label: `Koordinat ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+        address: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+        district: 'Di luar indeks Jabodetabek',
+        city: 'Indonesia',
+        distanceMeters: Math.round(bestDist),
+        lng,
+        lat,
+        poi: {
+          ...best,
+          id: 'coord-point',
+          name: `Titik (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+          address: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+          district: 'Indonesia',
+          city: 'Titik Peta',
+          lng,
+          lat,
+        },
+      };
+    }
     return {
       label: best.name,
       address: best.address,

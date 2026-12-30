@@ -363,11 +363,24 @@ const FALLBACK_BASE_LAYER_IDS = [
   'water-outline',
 ];
 
+const DEMO_GRAPH_LAYER_IDS = [
+  'network-arteri-casing',
+  'network-arteri',
+  'network-tol',
+  'network-nodes-layer',
+];
+
 function setFallbackVisibility(map: MapLibreMap, visible: boolean) {
-  for (const id of FALLBACK_BASE_LAYER_IDS) {
+  for (const id of [...FALLBACK_BASE_LAYER_IDS, ...DEMO_GRAPH_LAYER_IDS]) {
     if (map.getLayer(id)) {
       map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
     }
+  }
+}
+
+function setCityLabelsVisibility(labels: Marker[], visible: boolean) {
+  for (const m of labels) {
+    m.getElement().style.display = visible ? '' : 'none';
   }
 }
 
@@ -408,6 +421,8 @@ export const GeoMap: React.FC<GeoMapProps> = ({
   const cityLabelRefs = useRef<Marker[]>([]);
   const onMapClickRef = useRef(onMapClick);
   onMapClickRef.current = onMapClick;
+  const isCustomPmtilesRef = useRef(false);
+  isCustomPmtilesRef.current = Boolean(localPmtilesFile) || basemapConfig?.mode === 'pmtiles';
 
   const [pmtilesStatus, setPmtilesStatus] = useState<{
     state: 'idle' | 'loading' | 'active' | 'error';
@@ -504,6 +519,14 @@ export const GeoMap: React.FC<GeoMapProps> = ({
           'circle-stroke-color': '#FFFFFF',
         },
       });
+    }
+
+    // Keep demo Jabodetabek road graph hidden while custom PMTiles mode is active
+    const showDemo = !isCustomPmtilesRef.current;
+    for (const id of DEMO_GRAPH_LAYER_IDS) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', showDemo ? 'visible' : 'none');
+      }
     }
 
     // 3. Custom GeoJSON layers
@@ -676,6 +699,9 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     // Add offline-safe city labels directly as lightweight HTML overlays
     cityLabelRefs.current = CITY_LABELS.map((item) => {
       const el = buildCityLabelElement(item.name, item.water);
+      if (isCustomPmtilesRef.current) {
+        el.style.display = 'none';
+      }
       return new maplibregl.Marker({ element: el, anchor: 'center' })
         .setLngLat([item.lng, item.lat])
         .addTo(map);
@@ -691,10 +717,11 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     map.on('error', (e: { sourceId?: string; error?: { message?: string } }) => {
       if (e?.sourceId === 'andalas-pmtiles') {
         const msg = e.error?.message || 'Gagal merender tile PMTiles';
-        setFallbackVisibility(map, true);
+        setFallbackVisibility(map, !isCustomPmtilesRef.current);
+        setCityLabelsVisibility(cityLabelRefs.current, !isCustomPmtilesRef.current);
         setPmtilesStatus({
           state: 'error',
-          message: `Tile PMTiles gagal dimuat: ${msg}. Menampilkan basemap Jabodetabek bawaan.`,
+          message: `Tile PMTiles gagal dimuat: ${msg}.`,
         });
       }
     });
@@ -777,15 +804,26 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     const applyPmtiles = async () => {
       if (!styleReadyRef.current) return;
       removePmtilesLayers(map);
-      setFallbackVisibility(map, true);
 
       const useLocalFile = Boolean(localPmtilesFile);
       const wantsPmtiles =
         useLocalFile ||
-        (basemapConfig?.mode === 'pmtiles' && Boolean(basemapConfig.pmtilesUrl?.trim()));
+        basemapConfig?.mode === 'pmtiles';
+
+      // Always hide built-in Jabodetabek vectors, labels, and demo road graph when custom PMTiles mode is selected
+      setFallbackVisibility(map, !wantsPmtiles);
+      setCityLabelsVisibility(cityLabelRefs.current, !wantsPmtiles);
 
       if (!wantsPmtiles) {
         setPmtilesStatus({ state: 'idle' });
+        return;
+      }
+
+      if (!useLocalFile && !basemapConfig?.pmtilesUrl?.trim()) {
+        setPmtilesStatus({
+          state: 'error',
+          message: 'URL PMTiles belum diisi. Masukkan URL atau pilih file .pmtiles lokal.',
+        });
         return;
       }
 
@@ -1213,20 +1251,19 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         });
       } catch (err) {
         if (cancelled) return;
-        setFallbackVisibility(map, true);
+        // Keep built-in Jabodetabek vectors hidden while user is in custom PMTiles mode
+        setFallbackVisibility(map, false);
+        setCityLabelsVisibility(cityLabelRefs.current, false);
         const rawReason = err instanceof Error ? err.message : 'Arsip tidak dapat dibaca';
         const isWrongMagic = /wrong magic number/i.test(rawReason);
-        const isDataPath = !useLocalFile && /^\/data\//i.test(basemapConfig?.pmtilesUrl || '');
-        const hint = isDataPath
-          ? 'Gunakan URL "/tiles/indonesia.pmtiles" (bukan "/data/indonesia.pmtiles"), lalu simpan file fisik di folder data/indonesia.pmtiles.'
-          : isWrongMagic
-            ? 'Server/file mengembalikan HTML atau bukan arsip biner PMTiles yang valid.'
-            : rawReason;
+        const hint = isWrongMagic
+          ? 'Server/file mengembalikan HTML atau bukan arsip biner PMTiles yang valid. Pastikan image Docker sudah di-rebuild.'
+          : rawReason;
         setPmtilesStatus({
           state: 'error',
           message: useLocalFile
             ? `File PMTiles lokal tidak valid: ${hint}`
-            : `PMTiles "${basemapConfig?.pmtilesUrl}" belum tersedia. ${hint} Menampilkan basemap Jabodetabek bawaan.`,
+            : `PMTiles "${basemapConfig?.pmtilesUrl}" belum tersedia di server. ${hint}`,
         });
       }
     };

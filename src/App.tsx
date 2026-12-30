@@ -54,11 +54,29 @@ export default function App() {
   const [presets, setPresets] = useState<LogisticsPreset[]>([]);
   const [customLayers, setCustomLayers] = useState<CustomLayer[]>([]);
 
-  const [basemapConfig, setBasemapConfig] = useState<BasemapConfig>({
-    mode: 'vector-fallback',
-    pmtilesUrl: '',
-    osmPbfDataset: '/data/indonesia.osm.pbf',
-    tileSourceLabel: 'Basemap Kartografi Jabodetabek',
+  const [basemapConfig, setBasemapConfig] = useState<BasemapConfig>(() => {
+    try {
+      const raw = localStorage.getItem('andalasgeo-basemap');
+      if (raw) {
+        const saved = JSON.parse(raw) as { mode?: 'vector-fallback' | 'pmtiles'; pmtilesUrl?: string };
+        if (saved.mode === 'pmtiles') {
+          return {
+            mode: 'pmtiles',
+            pmtilesUrl: typeof saved.pmtilesUrl === 'string' ? saved.pmtilesUrl : '',
+            osmPbfDataset: '/data/indonesia.osm.pbf',
+            tileSourceLabel: 'PMTiles Kustom (indonesia.pmtiles)',
+          };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return {
+      mode: 'vector-fallback',
+      pmtilesUrl: '',
+      osmPbfDataset: '/data/indonesia.osm.pbf',
+      tileSourceLabel: 'Basemap Kartografi Jabodetabek',
+    };
   });
   const [showOsmRaster, setShowOsmRaster] = useState(false);
   const [localPmtilesFile, setLocalPmtilesFile] = useState<File | null>(null);
@@ -66,8 +84,8 @@ export default function App() {
   const [handleSavedOk, setHandleSavedOk] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [basemapModalOpen, setBasemapModalOpen] = useState(false);
-  const [pmtilesDraftUrl, setPmtilesDraftUrl] = useState('');
-  const [pmtilesDraftMode, setPmtilesDraftMode] = useState<'vector-fallback' | 'pmtiles'>('vector-fallback');
+  const [pmtilesDraftUrl, setPmtilesDraftUrl] = useState(() => basemapConfig.pmtilesUrl || '');
+  const [pmtilesDraftMode, setPmtilesDraftMode] = useState<'vector-fallback' | 'pmtiles'>(() => basemapConfig.mode);
 
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
   const [routeExporter, setRouteExporter] = useState<(() => void) | null>(null);
@@ -95,9 +113,35 @@ export default function App() {
         setNetworkNodes(net.nodes);
         setPresets(net.presets);
         setCustomLayers(layers.layers);
-        setBasemapConfig(bm);
-        setPmtilesDraftUrl(bm.pmtilesUrl || '');
-        setPmtilesDraftMode(bm.mode);
+
+        let restoredMode = bm.mode;
+        let restoredUrl = bm.pmtilesUrl || '';
+        try {
+          const raw = localStorage.getItem('andalasgeo-basemap');
+          if (raw) {
+            const saved = JSON.parse(raw) as { mode?: 'vector-fallback' | 'pmtiles'; pmtilesUrl?: string };
+            if (saved.mode === 'pmtiles' || saved.mode === 'vector-fallback') {
+              restoredMode = saved.mode;
+            }
+            if (typeof saved.pmtilesUrl === 'string' && saved.pmtilesUrl.trim()) {
+              restoredUrl = saved.pmtilesUrl.trim();
+            }
+          }
+        } catch {
+          // Ignore invalid localStorage state
+        }
+
+        setBasemapConfig({
+          ...bm,
+          mode: restoredMode,
+          pmtilesUrl: restoredUrl,
+          tileSourceLabel:
+            restoredMode === 'pmtiles'
+              ? 'PMTiles Kustom (indonesia.pmtiles)'
+              : bm.tileSourceLabel,
+        });
+        setPmtilesDraftUrl(restoredUrl);
+        setPmtilesDraftMode(restoredMode);
       })
       .catch(() => {
         notify('Gagal terhubung ke server AndalasGeo', 'error');
@@ -180,6 +224,14 @@ export default function App() {
         mode: 'pmtiles',
         tileSourceLabel: `PMTiles Lokal (${localPmtilesFile.name})`,
       }));
+      try {
+        localStorage.setItem(
+          'andalasgeo-basemap',
+          JSON.stringify({ mode: 'pmtiles', pmtilesUrl: pmtilesDraftUrl })
+        );
+      } catch {
+        // Ignore storage errors
+      }
       setBasemapModalOpen(false);
       notify(`Memuat ${localPmtilesFile.name} langsung di browser`);
       return;
@@ -190,6 +242,14 @@ export default function App() {
         pmtilesUrl: pmtilesDraftUrl,
       });
       setBasemapConfig(updated);
+      try {
+        localStorage.setItem(
+          'andalasgeo-basemap',
+          JSON.stringify({ mode: updated.mode, pmtilesUrl: updated.pmtilesUrl })
+        );
+      } catch {
+        // Ignore storage errors
+      }
       setBasemapModalOpen(false);
       notify('Konfigurasi basemap diperbarui');
     } catch (err) {
@@ -401,12 +461,12 @@ export default function App() {
                       placeholder="/tiles/indonesia.pmtiles atau https://cdn.example.com/indonesia.pmtiles"
                       className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg disabled:bg-[#F1F5F9] disabled:text-[#94A3B8]"
                     />
-                    <p className="text-[11px] text-[#64748B] mt-1">
+                    <p className="text-[11px] text-[#64748B] mt-1 leading-snug">
                       Status server:{' '}
                       <span className={basemapConfig.localPmtilesAvailable ? 'text-[#16A34A] font-medium' : 'text-[#D97706] font-medium'}>
                         {basemapConfig.localPmtilesAvailable
-                          ? 'data/indonesia.pmtiles ditemukan'
-                          : 'data/indonesia.pmtiles belum ada di server'}
+                          ? 'indonesia.pmtiles ditemukan di server'
+                          : 'indonesia.pmtiles belum ada di disk server (data/ atau /data/)'}
                       </span>
                     </p>
                   </div>

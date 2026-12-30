@@ -76,6 +76,7 @@ export interface RouteResponse {
     nodeName: string;
     snapDistanceMeters: number;
   }>;
+  engine?: 'osrm-road-graph' | 'jabodetabek-demo-graph';
   cacheHit: boolean;
   computeTimeMs: number;
 }
@@ -292,4 +293,5 @@ export interface BasemapConfig {
   osmPbfDataset: string;
   tileSourceLabel: string;
   localPmtilesAvailable?: boolean;
+  tileSearchPaths?: string[];
 }

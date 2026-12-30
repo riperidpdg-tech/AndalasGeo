@@ -11,6 +11,7 @@ import { cacheService } from './services/cacheService.js';
 import { eventBus } from './services/eventBus.js';
 import { isSafeExternalUrl, isValidCoord } from './services/geoMath.js';
 import { metricsService } from './services/metricsService.js';
+import { fetchOsrmRoute } from './services/osrmService.js';
 import { routingEngine } from './services/routingEngine.js';
 import { spatialStore } from './services/spatialStore.js';
 
@@ -95,11 +96,36 @@ export function createApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
 
+  const tileDirs = [
+    ...(process.env.PMTILES_DIR ? [path.resolve(process.env.PMTILES_DIR)] : []),
+    path.resolve(process.cwd(), 'data'),
+    path.resolve(process.cwd(), 'public', 'tiles'),
+    '/data',
+  ];
+
+  const resolveLocalTile = (filename: string): string | null => {
+    if (!filename || !/^[a-zA-Z0-9._-]+\.pmtiles$/.test(filename)) {
+      return null;
+    }
+    for (const dir of tileDirs) {
+      const candidate = path.resolve(dir, filename);
+      if (candidate.startsWith(dir + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  const detectedLocalAtBoot = Boolean(resolveLocalTile('indonesia.pmtiles'));
+  const envPmtilesUrl = (process.env.PMTILES_URL || '').trim();
   let basemapConfig: BasemapConfig = {
-    mode: 'vector-fallback',
-    pmtilesUrl: process.env.PMTILES_URL || '',
+    mode: detectedLocalAtBoot || envPmtilesUrl ? 'pmtiles' : 'vector-fallback',
+    pmtilesUrl: envPmtilesUrl || (detectedLocalAtBoot ? '/tiles/indonesia.pmtiles' : ''),
     osmPbfDataset: process.env.OSM_PBF_PATH || '/data/indonesia.osm.pbf',
-    tileSourceLabel: 'Basemap Kartografi Jabodetabek (Fallback Aktif)',
+    tileSourceLabel:
+      detectedLocalAtBoot || envPmtilesUrl
+        ? 'PMTiles Kustom (indonesia.pmtiles)'
+        : 'Basemap Kartografi Jabodetabek (Fallback Aktif)',
   };
 
   // Safe CORS configuration
@@ -169,30 +195,12 @@ export function createApp(): express.Express {
     });
   });
 
-  const tileDirs = [
-    path.resolve(process.cwd(), 'data'),
-    path.resolve(process.cwd(), 'public', 'tiles'),
-  ];
-
-  const resolveLocalTile = (filename: string): string | null => {
-    if (!filename || !/^[a-zA-Z0-9._-]+\.pmtiles$/.test(filename)) {
-      return null;
-    }
-    for (const dir of tileDirs) {
-      const candidate = path.resolve(dir, filename);
-      if (candidate.startsWith(dir + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return candidate;
-      }
-    }
-    return null;
-  };
-
-  // HTTP Range-capable PMTiles endpoint so self-hosted indonesia.pmtiles works cleanly
-  app.get('/tiles/:filename', (req, res) => {
+  // HTTP Range-capable PMTiles endpoint (supports /tiles/:filename and /data/:filename for Docker mounts)
+  const servePmtilesRange = (req: Request, res: Response) => {
     const filePath = resolveLocalTile(req.params.filename);
     if (!filePath) {
       res.status(404).json({
-        error: `File ${req.params.filename} tidak ditemukan di folder data/ atau public/tiles/.`,
+        error: `File ${req.params.filename} tidak ditemukan di ${tileDirs.join(', ')}.`,
       });
       return;
     }
@@ -228,12 +236,15 @@ export function createApp(): express.Express {
     res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
     res.setHeader('Content-Length', String(end - start + 1));
     fs.createReadStream(filePath, { start, end }).pipe(res);
-  });
+  };
+
+  app.get('/tiles/:filename', servePmtilesRange);
+  app.get('/data/:filename', servePmtilesRange);
 
   // Basemap configuration (PMTiles / OSM PBF)
   app.get('/api/v1/config/basemap', (_req, res) => {
     const localPmtilesAvailable = Boolean(resolveLocalTile('indonesia.pmtiles'));
-    res.json({ ...basemapConfig, localPmtilesAvailable });
+    res.json({ ...basemapConfig, localPmtilesAvailable, tileSearchPaths: tileDirs });
   });
 
   app.post('/api/v1/config/basemap', (req, res) => {
@@ -264,7 +275,7 @@ export function createApp(): express.Express {
       };
     }
     const localPmtilesAvailable = Boolean(resolveLocalTile('indonesia.pmtiles'));
-    res.json({ ...basemapConfig, localPmtilesAvailable });
+    res.json({ ...basemapConfig, localPmtilesAvailable, tileSearchPaths: tileDirs });
   });
 
   // 1. Routing Engine Endpoint
@@ -294,7 +305,31 @@ export function createApp(): express.Express {
     }
 
     metricsService.recordCacheEvent(false);
-    const result = routingEngine.calculateRoute(waypoints, profile, avoidTolls);
+
+    const disableLiveOsrm = process.env.VITEST === 'true' || process.env.DISABLE_LIVE_OSRM === 'true';
+    let result: Omit<import('../src/shared/types.js').RouteResponse, 'cacheHit' | 'computeTimeMs'> | null = null;
+
+    if (!disableLiveOsrm) {
+      try {
+        result = await fetchOsrmRoute(waypoints, profile, avoidTolls);
+      } catch {
+        result = null;
+      }
+    }
+
+    if (!result) {
+      const fallback = routingEngine.calculateRoute(waypoints, profile, avoidTolls);
+      const maxSnapDist = Math.max(...fallback.snappedWaypoints.map((w) => w.snapDistanceMeters));
+      if (!disableLiveOsrm && maxSnapDist > 30000) {
+        res.status(503).json({
+          error:
+            'Titik berada di luar graf demo offline Jabodetabek dan server routing jalan (OSRM) sedang tidak terjangkau. Atur env OSRM_URL atau periksa koneksi internet server.',
+        });
+        return;
+      }
+      result = { ...fallback, engine: 'jabodetabek-demo-graph' };
+    }
+
     const computeTimeMs = Number((performance.now() - start).toFixed(2));
 
     await cacheService.set(key, result, 300);
@@ -302,7 +337,7 @@ export function createApp(): express.Express {
     eventBus.publish({
       type: 'route.calculated',
       service: 'routing-engine',
-      summary: `Rute ${profile} ${(result.distanceMeters / 1000).toFixed(1)} km (${waypoints.length} titik)`,
+      summary: `Rute ${profile} ${(result.distanceMeters / 1000).toFixed(1)} km (${waypoints.length} titik · ${result.engine === 'osrm-road-graph' ? 'OSRM' : 'graf lokal'})`,
       durationMs: computeTimeMs,
     });
 
