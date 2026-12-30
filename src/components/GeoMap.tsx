@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap, Marker } from 'maplibre-gl';
-import { Protocol } from 'pmtiles';
+import { FileSource, PMTiles, Protocol } from 'pmtiles';
 import {
   BasemapConfig,
   CustomLayer,
@@ -31,22 +31,35 @@ interface GeoMapProps {
   showPois?: boolean;
   markers?: MapMarkerItem[];
   basemapConfig?: BasemapConfig;
+  localPmtilesFile?: File | null;
   showOsmRaster?: boolean;
   onMapClick?: (lng: number, lat: number) => void;
   focusCoord?: { lng: number; lat: number; zoom?: number } | null;
+  onOpenBasemapModal?: () => void;
+  onEnableOsm?: () => void;
 }
 
-// Register PMTiles protocol once globally
-let pmtilesProtocolRegistered = false;
-function ensurePmtilesProtocol() {
-  if (!pmtilesProtocolRegistered) {
-    const protocol = new Protocol();
-    maplibregl.addProtocol('pmtiles', protocol.tile);
-    pmtilesProtocolRegistered = true;
+// Register single global PMTiles protocol instance
+let pmtilesProtocol: Protocol | null = null;
+function ensurePmtilesProtocol(): Protocol {
+  if (!pmtilesProtocol) {
+    pmtilesProtocol = new Protocol();
+    maplibregl.addProtocol('pmtiles', pmtilesProtocol.tile);
   }
+  return pmtilesProtocol;
 }
 
-// Accurate simplified Jabodetabek coastline & urban basin polygons so the map looks genuinely cartographic offline
+function resolvePmtilesAbsoluteUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) {
+    return `${window.location.origin}${trimmed}`;
+  }
+  return `${window.location.origin}/${trimmed}`;
+}
+
+// Accurate simplified Jabodetabek coastline, regions, and major rivers for instant offline cartography
 const JAKARTA_BAY_GEOJSON: GeoJsonFeatureCollection = {
   type: 'FeatureCollection',
   features: [
@@ -56,120 +69,222 @@ const JAKARTA_BAY_GEOJSON: GeoJsonFeatureCollection = {
       geometry: {
         type: 'Polygon',
         coordinates: [[
-          [106.45, -5.85],
-          [107.25, -5.85],
-          [107.25, -6.09],
-          [107.02, -6.085],
-          [106.95, -6.10],
-          [106.885, -6.095],
-          [106.815, -6.105],
-          [106.745, -6.092],
-          [106.66, -6.065],
-          [106.56, -6.02],
-          [106.45, -5.98],
-          [106.45, -5.85],
+          [106.30, -5.70],
+          [107.45, -5.70],
+          [107.45, -6.04],
+          [107.18, -6.02],
+          [107.04, -6.07],
+          [106.96, -6.09],
+          [106.89, -6.092],
+          [106.83, -6.105],
+          [106.78, -6.098],
+          [106.72, -6.086],
+          [106.64, -6.05],
+          [106.54, -6.01],
+          [106.42, -5.97],
+          [106.30, -5.95],
+          [106.30, -5.70],
         ]],
       },
     },
   ],
 };
 
-const URBAN_ZONES_GEOJSON: GeoJsonFeatureCollection = {
+const REGION_ZONES_GEOJSON: GeoJsonFeatureCollection = {
   type: 'FeatureCollection',
   features: [
     {
       type: 'Feature',
-      properties: { name: 'DKI Jakarta' },
+      properties: { name: 'DKI Jakarta', fill: '#E8EEF4' },
       geometry: {
         type: 'Polygon',
         coordinates: [[
+          [106.688, -6.09],
+          [106.972, -6.094],
+          [106.972, -6.22],
+          [106.935, -6.32],
+          [106.895, -6.372],
+          [106.81, -6.355],
+          [106.755, -6.315],
+          [106.715, -6.21],
+          [106.688, -6.09],
+        ]],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { name: 'Tangerang & Tangsel', fill: '#EEF2F6' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [106.53, -6.04],
           [106.69, -6.09],
-          [106.97, -6.095],
-          [106.97, -6.37],
-          [106.76, -6.34],
-          [106.69, -6.21],
-          [106.69, -6.09],
+          [106.715, -6.21],
+          [106.755, -6.315],
+          [106.71, -6.38],
+          [106.56, -6.36],
+          [106.53, -6.04],
+        ]],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { name: 'Bekasi & Cikarang', fill: '#EEF2F6' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [106.972, -6.094],
+          [107.22, -6.06],
+          [107.24, -6.37],
+          [106.94, -6.37],
+          [106.935, -6.32],
+          [106.972, -6.22],
+          [106.972, -6.094],
+        ]],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { name: 'Depok & Bogor', fill: '#ECFDF5' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [106.71, -6.38],
+          [106.755, -6.315],
+          [106.81, -6.355],
+          [106.895, -6.372],
+          [106.95, -6.37],
+          [106.96, -6.68],
+          [106.69, -6.68],
+          [106.71, -6.38],
         ]],
       },
     },
   ],
 };
 
-const CITY_LABELS_GEOJSON: GeoJsonFeatureCollection = {
+const RIVERS_GEOJSON: GeoJsonFeatureCollection = {
   type: 'FeatureCollection',
   features: [
-    { type: 'Feature', properties: { name: 'JAKARTA PUSAT' }, geometry: { type: 'Point', coordinates: [106.835, -6.182] } },
-    { type: 'Feature', properties: { name: 'JAKARTA SELATAN' }, geometry: { type: 'Point', coordinates: [106.812, -6.265] } },
-    { type: 'Feature', properties: { name: 'JAKARTA BARAT' }, geometry: { type: 'Point', coordinates: [106.752, -6.165] } },
-    { type: 'Feature', properties: { name: 'JAKARTA UTARA' }, geometry: { type: 'Point', coordinates: [106.882, -6.125] } },
-    { type: 'Feature', properties: { name: 'JAKARTA TIMUR' }, geometry: { type: 'Point', coordinates: [106.905, -6.235] } },
-    { type: 'Feature', properties: { name: 'TANGERANG' }, geometry: { type: 'Point', coordinates: [106.628, -6.178] } },
-    { type: 'Feature', properties: { name: 'TANGERANG SELATAN' }, geometry: { type: 'Point', coordinates: [106.705, -6.298] } },
-    { type: 'Feature', properties: { name: 'BEKASI' }, geometry: { type: 'Point', coordinates: [107.01, -6.235] } },
-    { type: 'Feature', properties: { name: 'CIKARANG' }, geometry: { type: 'Point', coordinates: [107.125, -6.292] } },
-    { type: 'Feature', properties: { name: 'DEPOK' }, geometry: { type: 'Point', coordinates: [106.825, -6.405] } },
-    { type: 'Feature', properties: { name: 'BOGOR' }, geometry: { type: 'Point', coordinates: [106.812, -6.585] } },
-    { type: 'Feature', properties: { name: 'TELUK JAKARTA' }, geometry: { type: 'Point', coordinates: [106.82, -6.02] } },
+    {
+      type: 'Feature',
+      properties: { name: 'Kali Ciliwung' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [106.805, -6.63],
+          [106.809, -6.54],
+          [106.826, -6.44],
+          [106.835, -6.34],
+          [106.854, -6.25],
+          [106.849, -6.19],
+          [106.825, -6.135],
+          [106.812, -6.102],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { name: 'Sungai Cisadane' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [106.735, -6.62],
+          [106.685, -6.42],
+          [106.655, -6.30],
+          [106.63, -6.18],
+          [106.615, -6.04],
+        ],
+      },
+    },
+    {
+      type: 'Feature',
+      properties: { name: 'Kali Bekasi' },
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [106.96, -6.42],
+          [106.985, -6.30],
+          [106.995, -6.22],
+          [107.015, -6.13],
+          [107.028, -6.075],
+        ],
+      },
+    },
   ],
 };
 
-function buildCleanCartographicStyle(showOsmRaster: boolean): maplibregl.StyleSpecification {
-  const sources: maplibregl.StyleSpecification['sources'] = {
-    water: { type: 'geojson', data: JAKARTA_BAY_GEOJSON as never },
-    urban: { type: 'geojson', data: URBAN_ZONES_GEOJSON as never },
-    cityLabels: { type: 'geojson', data: CITY_LABELS_GEOJSON as never },
-  };
+const CITY_LABELS: Array<{ name: string; lng: number; lat: number; water?: boolean }> = [
+  { name: 'Jakarta Pusat', lng: 106.832, lat: -6.182 },
+  { name: 'Jakarta Selatan', lng: 106.808, lat: -6.265 },
+  { name: 'Jakarta Barat', lng: 106.752, lat: -6.165 },
+  { name: 'Jakarta Utara', lng: 106.885, lat: -6.122 },
+  { name: 'Jakarta Timur', lng: 106.906, lat: -6.235 },
+  { name: 'Tangerang', lng: 106.628, lat: -6.178 },
+  { name: 'Tangsel', lng: 106.705, lat: -6.298 },
+  { name: 'Bekasi', lng: 107.012, lat: -6.236 },
+  { name: 'Cikarang', lng: 107.125, lat: -6.292 },
+  { name: 'Depok', lng: 106.828, lat: -6.405 },
+  { name: 'Bogor', lng: 106.812, lat: -6.585 },
+  { name: 'Teluk Jakarta', lng: 106.82, lat: -6.045, water: true },
+];
 
-  const layers: maplibregl.LayerSpecification[] = [
-    {
-      id: 'bg-land',
-      type: 'background',
-      paint: { 'background-color': '#F1F5F9' },
-    },
-    {
-      id: 'urban-fill',
-      type: 'fill',
-      source: 'urban',
-      paint: { 'fill-color': '#E8EEF5', 'fill-opacity': 0.7 },
-    },
-    {
-      id: 'water-fill',
-      type: 'fill',
-      source: 'water',
-      paint: { 'fill-color': '#DBEAFE', 'fill-opacity': 0.9 },
-    },
-    {
-      id: 'water-outline',
-      type: 'line',
-      source: 'water',
-      paint: { 'line-color': '#93C5FD', 'line-width': 1 },
-    },
-  ];
-
-  if (showOsmRaster) {
-    sources.osmRaster = {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    };
-    layers.push({
-      id: 'osm-raster-layer',
-      type: 'raster',
-      source: 'osmRaster',
-      paint: {
-        'raster-opacity': 0.88,
-        'raster-saturation': -0.3,
-        'raster-brightness-min': 0.08,
-      },
-    });
-  }
-
+function buildBaseStyle(): maplibregl.StyleSpecification {
   return {
     version: 8,
-    glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
-    sources,
-    layers,
+    sources: {
+      regions: { type: 'geojson', data: REGION_ZONES_GEOJSON as never },
+      water: { type: 'geojson', data: JAKARTA_BAY_GEOJSON as never },
+      rivers: { type: 'geojson', data: RIVERS_GEOJSON as never },
+    },
+    layers: [
+      {
+        id: 'bg-land',
+        type: 'background',
+        paint: { 'background-color': '#F1F5F9' },
+      },
+      {
+        id: 'regions-fill',
+        type: 'fill',
+        source: 'regions',
+        paint: {
+          'fill-color': ['coalesce', ['get', 'fill'], '#E8EEF4'],
+          'fill-opacity': 0.85,
+        },
+      },
+      {
+        id: 'regions-outline',
+        type: 'line',
+        source: 'regions',
+        paint: {
+          'line-color': '#CBD5E1',
+          'line-width': 1,
+          'line-dasharray': [3, 2],
+        },
+      },
+      {
+        id: 'rivers-line',
+        type: 'line',
+        source: 'rivers',
+        paint: {
+          'line-color': '#93C5FD',
+          'line-width': 1.8,
+          'line-opacity': 0.85,
+        },
+      },
+      {
+        id: 'water-fill',
+        type: 'fill',
+        source: 'water',
+        paint: { 'fill-color': '#DBEAFE', 'fill-opacity': 0.95 },
+      },
+      {
+        id: 'water-outline',
+        type: 'line',
+        source: 'water',
+        paint: { 'line-color': '#60A5FA', 'line-width': 1.1 },
+      },
+    ],
   };
 }
 
@@ -181,14 +296,52 @@ function buildMarkerElement(item: MapMarkerItem): HTMLElement {
   el.style.borderRadius = '9999px';
   el.style.backgroundColor = item.color;
   el.style.border = '2.5px solid #FFFFFF';
-  el.style.boxShadow = '0 2px 6px rgba(15,23,42,0.22)';
+  el.style.boxShadow = '0 2px 6px rgba(15,23,42,0.25)';
   el.style.color = '#FFFFFF';
   el.style.fontSize = '11px';
   el.style.fontWeight = '700';
   el.style.fontFamily = 'Plus Jakarta Sans, sans-serif';
+  el.style.zIndex = '10';
   el.textContent = item.badgeText || '';
   el.title = item.label;
   return el;
+}
+
+function buildCityLabelElement(text: string, isWater?: boolean): HTMLElement {
+  const el = document.createElement('div');
+  el.style.pointerEvents = 'none';
+  el.style.userSelect = 'none';
+  el.style.fontSize = '10px';
+  el.style.fontWeight = isWater ? '500' : '600';
+  el.style.letterSpacing = '0.08em';
+  el.style.textTransform = 'uppercase';
+  el.style.color = isWater ? '#2563EB' : '#64748B';
+  el.style.opacity = isWater ? '0.65' : '0.78';
+  el.style.textShadow = '0 0 3px #FFFFFF, 0 0 4px #FFFFFF';
+  el.style.fontFamily = 'Plus Jakarta Sans, sans-serif';
+  el.textContent = text;
+  return el;
+}
+
+const PMTILES_LAYER_IDS = [
+  'pmtiles-earth',
+  'pmtiles-landuse',
+  'pmtiles-water',
+  'pmtiles-waterway',
+  'pmtiles-buildings',
+  'pmtiles-roads-minor',
+  'pmtiles-roads-major',
+];
+
+function removePmtilesLayers(map: MapLibreMap) {
+  for (const id of PMTILES_LAYER_IDS) {
+    if (map.getLayer(id)) {
+      map.removeLayer(id);
+    }
+  }
+  if (map.getSource('andalas-pmtiles')) {
+    map.removeSource('andalas-pmtiles');
+  }
 }
 
 export const GeoMap: React.FC<GeoMapProps> = ({
@@ -201,171 +354,76 @@ export const GeoMap: React.FC<GeoMapProps> = ({
   showPois = false,
   markers = [],
   basemapConfig,
+  localPmtilesFile = null,
   showOsmRaster = false,
   onMapClick,
   focusCoord,
+  onOpenBasemapModal,
+  onEnableOsm,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const styleReadyRef = useRef(false);
   const markerRefs = useRef<Marker[]>([]);
+  const cityLabelRefs = useRef<Marker[]>([]);
   const onMapClickRef = useRef(onMapClick);
   onMapClickRef.current = onMapClick;
 
-  // Initialize MapLibre once
-  useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
-    ensurePmtilesProtocol();
+  const [pmtilesStatus, setPmtilesStatus] = useState<{
+    state: 'idle' | 'loading' | 'active' | 'error';
+    message?: string;
+  }>({ state: 'idle' });
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: buildCleanCartographicStyle(showOsmRaster),
-      center: [106.845, -6.225],
-      zoom: 10.6,
-      minZoom: 8,
-      maxZoom: 18,
-      attributionControl: { compact: true },
-    });
-
-    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
-    map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-right');
-
-    map.on('click', (e: maplibregl.MapMouseEvent) => {
-      onMapClickRef.current?.(
-        Number(e.lngLat.lng.toFixed(6)),
-        Number(e.lngLat.lat.toFixed(6))
-      );
-    });
-
-    map.on('load', () => {
-      syncAllDataLayers(map);
-    });
-
-    mapRef.current = map;
-
-    const resizeObs = new ResizeObserver(() => {
-      map.resize();
-    });
-    resizeObs.observe(containerRef.current);
-
-    return () => {
-      resizeObs.disconnect();
-      markerRefs.current.forEach((m) => m.remove());
-      markerRefs.current = [];
-      map.remove();
-      mapRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Toggle OSM raster overlay cleanly
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const apply = () => {
-      const hasSource = Boolean(map.getSource('osmRaster'));
-      if (showOsmRaster && !hasSource) {
-        map.addSource('osmRaster', {
-          type: 'raster',
-          tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-          tileSize: 256,
-          attribution: '© OpenStreetMap contributors',
-        });
-        const firstDataLayer = map.getLayer('network-arteri') ? 'network-arteri' : undefined;
-        map.addLayer(
-          {
-            id: 'osm-raster-layer',
-            type: 'raster',
-            source: 'osmRaster',
-            paint: {
-              'raster-opacity': 0.85,
-              'raster-saturation': -0.35,
-            },
-          },
-          firstDataLayer
-        );
-      } else if (!showOsmRaster && hasSource) {
-        if (map.getLayer('osm-raster-layer')) map.removeLayer('osm-raster-layer');
-        map.removeSource('osmRaster');
-      }
-    };
-    if (map.isStyleLoaded()) apply();
-    else map.once('load', apply);
-  }, [showOsmRaster]);
-
-  // Attach PMTiles source safely if configured
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !basemapConfig) return;
-    const apply = () => {
-      const existing = map.getSource('andalas-pmtiles');
-      if (basemapConfig.mode === 'pmtiles' && basemapConfig.pmtilesUrl) {
-        if (existing) {
-          if (map.getLayer('pmtiles-roads')) map.removeLayer('pmtiles-roads');
-          if (map.getLayer('pmtiles-water')) map.removeLayer('pmtiles-water');
-          map.removeSource('andalas-pmtiles');
-        }
-        try {
-          map.addSource('andalas-pmtiles', {
-            type: 'vector',
-            url: `pmtiles://${basemapConfig.pmtilesUrl}`,
-          });
-          map.addLayer({
-            id: 'pmtiles-water',
-            type: 'fill',
-            source: 'andalas-pmtiles',
-            'source-layer': 'water',
-            paint: { 'fill-color': '#BFDBFE', 'fill-opacity': 0.5 },
-          });
-          map.addLayer({
-            id: 'pmtiles-roads',
-            type: 'line',
-            source: 'andalas-pmtiles',
-            'source-layer': 'roads',
-            paint: { 'line-color': '#CBD5E1', 'line-width': 1 },
-          });
-        } catch {
-          // Fallback cartographic basemap stays active
-        }
-      } else if (existing) {
-        if (map.getLayer('pmtiles-roads')) map.removeLayer('pmtiles-roads');
-        if (map.getLayer('pmtiles-water')) map.removeLayer('pmtiles-water');
-        map.removeSource('andalas-pmtiles');
-      }
-    };
-    if (map.isStyleLoaded()) apply();
-    else map.once('load', apply);
-  }, [basemapConfig]);
+  const latestPropsRef = useRef({
+    networkEdges,
+    networkNodes,
+    routeCoordinates,
+    fleetRoutes,
+    customLayers,
+    pois,
+    showPois,
+  });
+  latestPropsRef.current = {
+    networkEdges,
+    networkNodes,
+    routeCoordinates,
+    fleetRoutes,
+    customLayers,
+    pois,
+    showPois,
+  };
 
   const syncAllDataLayers = (map: MapLibreMap) => {
-    if (!map.isStyleLoaded()) return;
+    if (!styleReadyRef.current) return;
+    const {
+      networkEdges: edges,
+      networkNodes: nodes,
+      routeCoordinates: routeCoords,
+      fleetRoutes: fleets,
+      customLayers: layers,
+      pois: poiList,
+      showPois: showPoiFlag,
+    } = latestPropsRef.current;
 
     // 1. Road network edges
-    const edgeData: GeoJsonFeatureCollection = networkEdges ?? { type: 'FeatureCollection', features: [] };
+    const edgeData: GeoJsonFeatureCollection = edges ?? { type: 'FeatureCollection', features: [] };
     if (map.getSource('network-edges')) {
       (map.getSource('network-edges') as maplibregl.GeoJSONSource).setData(edgeData as never);
     } else {
       map.addSource('network-edges', { type: 'geojson', data: edgeData as never });
       map.addLayer({
-        id: 'network-arteri',
-        type: 'line',
-        source: 'network-edges',
-        filter: ['!=', ['get', 'roadClass'], 'tol'],
-        paint: {
-          'line-color': '#FFFFFF',
-          'line-width': 2.5,
-          'line-opacity': 0.95,
-        },
-      });
-      map.addLayer({
         id: 'network-arteri-casing',
         type: 'line',
         source: 'network-edges',
         filter: ['!=', ['get', 'roadClass'], 'tol'],
-        paint: {
-          'line-color': '#94A3B8',
-          'line-width': 0.9,
-          'line-opacity': 0.45,
-        },
+        paint: { 'line-color': '#94A3B8', 'line-width': 3.2, 'line-opacity': 0.35 },
+      });
+      map.addLayer({
+        id: 'network-arteri',
+        type: 'line',
+        source: 'network-edges',
+        filter: ['!=', ['get', 'roadClass'], 'tol'],
+        paint: { 'line-color': '#FFFFFF', 'line-width': 1.8, 'line-opacity': 0.95 },
       });
       map.addLayer({
         id: 'network-tol',
@@ -375,7 +433,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         paint: {
           'line-color': '#F59E0B',
           'line-width': 2.2,
-          'line-opacity': 0.72,
+          'line-opacity': 0.85,
           'line-dasharray': [2, 1],
         },
       });
@@ -384,7 +442,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     // 2. Network nodes subtle dots
     const nodesData: GeoJsonFeatureCollection = {
       type: 'FeatureCollection',
-      features: (networkNodes ?? []).map((n) => ({
+      features: (nodes ?? []).map((n) => ({
         type: 'Feature',
         properties: { name: n.name, city: n.city },
         geometry: { type: 'Point', coordinates: [n.lng, n.lat] },
@@ -400,40 +458,16 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         source: 'network-nodes',
         paint: {
           'circle-radius': 3,
-          'circle-color': '#64748B',
-          'circle-opacity': 0.45,
+          'circle-color': '#475569',
+          'circle-opacity': 0.55,
           'circle-stroke-width': 1,
           'circle-stroke-color': '#FFFFFF',
         },
       });
     }
 
-    // 3. City reference labels (rendered via DOM-free symbol-free approach fallback check)
-    if (map.getSource('cityLabels') && !map.getLayer('city-labels-layer')) {
-      try {
-        map.addLayer({
-          id: 'city-labels-layer',
-          type: 'symbol',
-          source: 'cityLabels',
-          layout: {
-            'text-field': ['get', 'name'],
-            'text-size': 10,
-            'text-letter-spacing': 0.12,
-            'text-allow-overlap': false,
-          },
-          paint: {
-            'text-color': '#64748B',
-            'text-halo-color': '#F8FAFC',
-            'text-halo-width': 1.5,
-          },
-        });
-      } catch {
-        // Ignore font fetch failure in offline preview
-      }
-    }
-
-    // 4. Custom GeoJSON layers
-    const visibleLayers = (customLayers ?? []).filter((l) => l.visible);
+    // 3. Custom GeoJSON layers
+    const visibleLayers = (layers ?? []).filter((l) => l.visible);
     const mergedFeatures = visibleLayers.flatMap((layer) =>
       layer.data.features.map((f) => ({
         ...f,
@@ -455,7 +489,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         filter: ['==', ['geometry-type'], 'Polygon'],
         paint: {
           'fill-color': ['coalesce', ['get', '_layerColor'], '#0F766E'],
-          'fill-opacity': 0.1,
+          'fill-opacity': 0.08,
         },
       });
       map.addLayer({
@@ -465,8 +499,8 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         filter: ['in', ['geometry-type'], ['literal', ['Polygon', 'LineString']]],
         paint: {
           'line-color': ['coalesce', ['get', '_layerColor'], '#0F766E'],
-          'line-width': 1.6,
-          'line-opacity': 0.65,
+          'line-width': 1.5,
+          'line-opacity': 0.6,
         },
       });
       map.addLayer({
@@ -475,7 +509,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         source: 'custom-layers',
         filter: ['==', ['geometry-type'], 'Point'],
         paint: {
-          'circle-radius': 5,
+          'circle-radius': 4.5,
           'circle-color': ['coalesce', ['get', '_layerColor'], '#0369A1'],
           'circle-stroke-width': 1.5,
           'circle-stroke-color': '#FFFFFF',
@@ -484,11 +518,11 @@ export const GeoMap: React.FC<GeoMapProps> = ({
       });
     }
 
-    // 5. POI overlay
+    // 4. POI overlay
     const poiData: GeoJsonFeatureCollection = {
       type: 'FeatureCollection',
-      features: showPois
-        ? (pois ?? []).map((p) => ({
+      features: showPoiFlag
+        ? (poiList ?? []).map((p) => ({
             type: 'Feature',
             properties: { id: p.id, name: p.name, category: p.category, city: p.city },
             geometry: { type: 'Point', coordinates: [p.lng, p.lat] },
@@ -512,16 +546,16 @@ export const GeoMap: React.FC<GeoMapProps> = ({
       });
     }
 
-    // 6. Active single route
+    // 5. Active single route
     const routeData: GeoJsonFeatureCollection = {
       type: 'FeatureCollection',
       features:
-        routeCoordinates && routeCoordinates.length >= 2
+        routeCoords && routeCoords.length >= 2
           ? [
               {
                 type: 'Feature',
                 properties: {},
-                geometry: { type: 'LineString', coordinates: routeCoordinates },
+                geometry: { type: 'LineString', coordinates: routeCoords },
               },
             ]
           : [],
@@ -535,21 +569,21 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         type: 'line',
         source: 'active-route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#FFFFFF', 'line-width': 8, 'line-opacity': 0.9 },
+        paint: { 'line-color': '#FFFFFF', 'line-width': 8, 'line-opacity': 0.95 },
       });
       map.addLayer({
         id: 'active-route-line',
         type: 'line',
         source: 'active-route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#0F766E', 'line-width': 4.5, 'line-opacity': 0.98 },
+        paint: { 'line-color': '#0F766E', 'line-width': 4.5, 'line-opacity': 1 },
       });
     }
 
-    // 7. Multi-vehicle optimized fleet routes
+    // 6. Multi-vehicle optimized fleet routes
     const fleetData: GeoJsonFeatureCollection = {
       type: 'FeatureCollection',
-      features: (fleetRoutes ?? []).map((fr) => ({
+      features: (fleets ?? []).map((fr) => ({
         type: 'Feature',
         properties: { vehicleId: fr.vehicleId, color: fr.color },
         geometry: fr.geometry,
@@ -564,7 +598,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         type: 'line',
         source: 'fleet-routes',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#FFFFFF', 'line-width': 7.5, 'line-opacity': 0.9 },
+        paint: { 'line-color': '#FFFFFF', 'line-width': 7.5, 'line-opacity': 0.95 },
       });
       map.addLayer({
         id: 'fleet-routes-line',
@@ -574,20 +608,313 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         paint: {
           'line-color': ['coalesce', ['get', 'color'], '#0369A1'],
           'line-width': 4,
-          'line-opacity': 0.95,
+          'line-opacity': 0.98,
         },
       });
     }
   };
 
+  // Initialize MapLibre once
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+    ensurePmtilesProtocol();
+
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: buildBaseStyle(),
+      center: [106.845, -6.225],
+      zoom: 10.6,
+      minZoom: 5,
+      maxZoom: 18,
+      attributionControl: { compact: true },
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
+    map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-right');
+
+    // Add offline-safe city labels directly as lightweight HTML overlays
+    cityLabelRefs.current = CITY_LABELS.map((item) => {
+      const el = buildCityLabelElement(item.name, item.water);
+      return new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([item.lng, item.lat])
+        .addTo(map);
+    });
+
+    map.on('click', (e: maplibregl.MapMouseEvent) => {
+      onMapClickRef.current?.(
+        Number(e.lngLat.lng.toFixed(6)),
+        Number(e.lngLat.lat.toFixed(6))
+      );
+    });
+
+    map.on('error', () => {
+      // Suppress uncaught MapLibre tile/font network errors so core route canvas stays alive
+    });
+
+    const onReady = () => {
+      if (styleReadyRef.current) return;
+      styleReadyRef.current = true;
+      syncAllDataLayers(map);
+    };
+
+    map.on('load', onReady);
+    map.on('style.load', onReady);
+
+    mapRef.current = map;
+
+    const resizeObs = new ResizeObserver(() => {
+      map.resize();
+    });
+    resizeObs.observe(containerRef.current);
+
+    return () => {
+      styleReadyRef.current = false;
+      resizeObs.disconnect();
+      markerRefs.current.forEach((m) => m.remove());
+      markerRefs.current = [];
+      cityLabelRefs.current.forEach((m) => m.remove());
+      cityLabelRefs.current = [];
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Toggle OSM raster overlay cleanly below road/route data layers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const apply = () => {
+      if (!styleReadyRef.current) return;
+      const hasSource = Boolean(map.getSource('osmRaster'));
+      if (showOsmRaster && !hasSource) {
+        map.addSource('osmRaster', {
+          type: 'raster',
+          tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+          tileSize: 256,
+          attribution: '© OpenStreetMap contributors',
+        });
+        const beforeId = map.getLayer('network-arteri-casing')
+          ? 'network-arteri-casing'
+          : undefined;
+        map.addLayer(
+          {
+            id: 'osm-raster-layer',
+            type: 'raster',
+            source: 'osmRaster',
+            paint: {
+              'raster-opacity': 0.9,
+              'raster-saturation': -0.25,
+            },
+          },
+          beforeId
+        );
+      } else if (!showOsmRaster && hasSource) {
+        if (map.getLayer('osm-raster-layer')) map.removeLayer('osm-raster-layer');
+        map.removeSource('osmRaster');
+      }
+    };
+
+    if (styleReadyRef.current) apply();
+    else map.once('style.load', apply);
+  }, [showOsmRaster]);
+
+  // Probe & mount PMTiles vector archive (supports both URL & browser-local FileSource!)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    let cancelled = false;
+
+    const applyPmtiles = async () => {
+      if (!styleReadyRef.current) return;
+      removePmtilesLayers(map);
+
+      const useLocalFile = Boolean(localPmtilesFile);
+      const wantsPmtiles = useLocalFile || (basemapConfig?.mode === 'pmtiles' && Boolean(basemapConfig.pmtilesUrl?.trim()));
+
+      if (!wantsPmtiles) {
+        setPmtilesStatus({ state: 'idle' });
+        return;
+      }
+
+      setPmtilesStatus({ state: 'loading', message: 'Memeriksa arsip indonesia.pmtiles...' });
+
+      const protocol = ensurePmtilesProtocol();
+      const sourceUrl = useLocalFile
+        ? `local-${localPmtilesFile!.name}-${localPmtilesFile!.size}`
+        : resolvePmtilesAbsoluteUrl(basemapConfig!.pmtilesUrl);
+
+      try {
+        const archive = useLocalFile
+          ? new PMTiles(new FileSource(localPmtilesFile!))
+          : new PMTiles(sourceUrl);
+
+        // Probe header first so invalid/missing files never stall MapLibre!
+        const header = await archive.getHeader();
+        const metadata = (await archive.getMetadata().catch(() => ({}))) as {
+          vector_layers?: Array<{ id: string }>;
+        };
+
+        if (cancelled || !styleReadyRef.current) return;
+
+        protocol.add(archive);
+        const layerNames = new Set((metadata.vector_layers || []).map((vl) => vl.id));
+
+        const beforeId = map.getLayer('network-arteri-casing')
+          ? 'network-arteri-casing'
+          : undefined;
+
+        map.addSource('andalas-pmtiles', {
+          type: 'vector',
+          url: `pmtiles://${useLocalFile ? archive.source.getKey() : sourceUrl}`,
+          minzoom: header.minZoom,
+          maxzoom: header.maxZoom,
+        });
+
+        // Schema-aware styling (supports Protomaps v3/v4 AND OpenMapTiles/Planetiler)
+        if (layerNames.has('earth')) {
+          map.addLayer(
+            {
+              id: 'pmtiles-earth',
+              type: 'fill',
+              source: 'andalas-pmtiles',
+              'source-layer': 'earth',
+              paint: { 'fill-color': '#F8FAFC' },
+            },
+            beforeId
+          );
+        }
+
+        const landuseLayer = layerNames.has('landuse')
+          ? 'landuse'
+          : layerNames.has('landcover')
+            ? 'landcover'
+            : null;
+        if (landuseLayer) {
+          map.addLayer(
+            {
+              id: 'pmtiles-landuse',
+              type: 'fill',
+              source: 'andalas-pmtiles',
+              'source-layer': landuseLayer,
+              paint: { 'fill-color': '#E2E8F0', 'fill-opacity': 0.35 },
+            },
+            beforeId
+          );
+        }
+
+        if (layerNames.has('water')) {
+          map.addLayer(
+            {
+              id: 'pmtiles-water',
+              type: 'fill',
+              source: 'andalas-pmtiles',
+              'source-layer': 'water',
+              paint: { 'fill-color': '#BFDBFE', 'fill-opacity': 0.9 },
+            },
+            beforeId
+          );
+        }
+
+        if (layerNames.has('waterway')) {
+          map.addLayer(
+            {
+              id: 'pmtiles-waterway',
+              type: 'line',
+              source: 'andalas-pmtiles',
+              'source-layer': 'waterway',
+              paint: { 'line-color': '#93C5FD', 'line-width': 1.2 },
+            },
+            beforeId
+          );
+        }
+
+        const buildingLayer = layerNames.has('buildings')
+          ? 'buildings'
+          : layerNames.has('building')
+            ? 'building'
+            : null;
+        if (buildingLayer) {
+          map.addLayer(
+            {
+              id: 'pmtiles-buildings',
+              type: 'fill',
+              source: 'andalas-pmtiles',
+              'source-layer': buildingLayer,
+              minzoom: 12,
+              paint: { 'fill-color': '#CBD5E1', 'fill-opacity': 0.45 },
+            },
+            beforeId
+          );
+        }
+
+        const roadLayer = layerNames.has('roads')
+          ? 'roads'
+          : layerNames.has('transportation')
+            ? 'transportation'
+            : null;
+        if (roadLayer) {
+          map.addLayer(
+            {
+              id: 'pmtiles-roads-minor',
+              type: 'line',
+              source: 'andalas-pmtiles',
+              'source-layer': roadLayer,
+              paint: { 'line-color': '#FFFFFF', 'line-width': 1.2, 'line-opacity': 0.85 },
+            },
+            beforeId
+          );
+          map.addLayer(
+            {
+              id: 'pmtiles-roads-major',
+              type: 'line',
+              source: 'andalas-pmtiles',
+              'source-layer': roadLayer,
+              minzoom: 8,
+              paint: { 'line-color': '#94A3B8', 'line-width': 0.7, 'line-opacity': 0.6 },
+            },
+            beforeId
+          );
+        }
+
+        setPmtilesStatus({
+          state: 'active',
+          message: `PMTiles aktif (${useLocalFile ? localPmtilesFile!.name : 'URL'} · z${header.minZoom}–z${header.maxZoom})`,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        const reason = err instanceof Error ? err.message : 'Arsip tidak dapat dibaca';
+        setPmtilesStatus({
+          state: 'error',
+          message: useLocalFile
+            ? `File PMTiles tidak valid: ${reason}`
+            : `PMTiles "${basemapConfig?.pmtilesUrl}" belum tersedia (${reason}). Menampilkan basemap Jabodetabek bawaan.`,
+        });
+      }
+    };
+
+    if (styleReadyRef.current) {
+      void applyPmtiles();
+    } else {
+      map.once('style.load', () => {
+        void applyPmtiles();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [basemapConfig?.mode, basemapConfig?.pmtilesUrl, localPmtilesFile]);
+
   // Sync GeoJSON data sources whenever props update
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (map.isStyleLoaded()) {
+    if (styleReadyRef.current) {
       syncAllDataLayers(map);
     } else {
-      map.once('load', () => syncAllDataLayers(map));
+      map.once('style.load', () => syncAllDataLayers(map));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [networkEdges, networkNodes, routeCoordinates, fleetRoutes, customLayers, pois, showPois]);
@@ -623,6 +950,38 @@ export const GeoMap: React.FC<GeoMapProps> = ({
   return (
     <div className="relative w-full h-full min-h-[420px] bg-[#F1F5F9]">
       <div ref={containerRef} className="w-full h-full" />
+
+      {pmtilesStatus.state === 'error' && (
+        <div className="absolute top-3 left-3 max-w-md bg-white/95 border border-[#F59E0B]/50 rounded-lg shadow-sm px-3 py-2 text-xs text-[#0F172A] flex flex-col gap-2">
+          <div className="leading-snug text-[#334155]">{pmtilesStatus.message}</div>
+          <div className="flex items-center gap-2">
+            {onEnableOsm && !showOsmRaster && (
+              <button
+                type="button"
+                onClick={onEnableOsm}
+                className="px-2.5 py-1 text-[11px] font-medium bg-[#0F766E] text-white rounded hover:bg-[#115E59] whitespace-nowrap"
+              >
+                Aktifkan OpenStreetMap
+              </button>
+            )}
+            {onOpenBasemapModal && (
+              <button
+                type="button"
+                onClick={onOpenBasemapModal}
+                className="px-2.5 py-1 text-[11px] font-medium bg-[#F1F5F9] text-[#0F172A] rounded hover:bg-[#E2E8F0] whitespace-nowrap"
+              >
+                Atur Sumber Peta
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {pmtilesStatus.state === 'active' && (
+        <div className="absolute top-3 left-3 bg-white/95 border border-[#E2E8F0] rounded-lg shadow-xs px-2.5 py-1.5 text-[11px] font-mono text-[#0F766E]">
+          {pmtilesStatus.message}
+        </div>
+      )}
     </div>
   );
 };

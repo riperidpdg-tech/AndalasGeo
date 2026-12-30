@@ -23,7 +23,12 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path === '/metrics' || req.path === '/health') {
+      if (
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/tiles/') ||
+        req.path === '/metrics' ||
+        req.path === '/health'
+      ) {
         next();
         return;
       }

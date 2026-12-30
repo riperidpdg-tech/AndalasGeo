@@ -36,7 +36,10 @@ interface RoutingViewProps {
   networkNodes: GraphNode[];
   customLayers: CustomLayer[];
   basemapConfig: BasemapConfig;
+  localPmtilesFile?: File | null;
   showOsmRaster: boolean;
+  onOpenBasemapModal?: () => void;
+  onEnableOsm?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
   onRouteExportReady?: (fn: (() => void) | null) => void;
 }
@@ -51,7 +54,10 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
   networkNodes,
   customLayers,
   basemapConfig,
+  localPmtilesFile,
   showOsmRaster,
+  onOpenBasemapModal,
+  onEnableOsm,
   onNotify,
   onRouteExportReady,
 }) => {
@@ -372,7 +378,10 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
           customLayers={customLayers}
           markers={markers}
           basemapConfig={basemapConfig}
+          localPmtilesFile={localPmtilesFile}
           showOsmRaster={showOsmRaster}
+          onOpenBasemapModal={onOpenBasemapModal}
+          onEnableOsm={onEnableOsm}
           onMapClick={handleMapClick}
           focusCoord={focusCoord}
         />

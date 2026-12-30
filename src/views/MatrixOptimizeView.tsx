@@ -20,7 +20,10 @@ interface MatrixOptimizeViewProps {
   presets: LogisticsPreset[];
   customLayers: CustomLayer[];
   basemapConfig: BasemapConfig;
+  localPmtilesFile?: File | null;
   showOsmRaster: boolean;
+  onOpenBasemapModal?: () => void;
+  onEnableOsm?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
@@ -30,7 +33,10 @@ export const MatrixOptimizeView: React.FC<MatrixOptimizeViewProps> = ({
   presets,
   customLayers,
   basemapConfig,
+  localPmtilesFile,
   showOsmRaster,
+  onOpenBasemapModal,
+  onEnableOsm,
   onNotify,
 }) => {
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
@@ -294,7 +300,10 @@ export const MatrixOptimizeView: React.FC<MatrixOptimizeViewProps> = ({
             customLayers={customLayers}
             markers={markers}
             basemapConfig={basemapConfig}
+            localPmtilesFile={localPmtilesFile}
             showOsmRaster={showOsmRaster}
+            onOpenBasemapModal={onOpenBasemapModal}
+            onEnableOsm={onEnableOsm}
           />
         </div>
 

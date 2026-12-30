@@ -291,4 +291,5 @@ export interface BasemapConfig {
   pmtilesUrl: string;
   osmPbfDataset: string;
   tileSourceLabel: string;
+  localPmtilesAvailable?: boolean;
 }

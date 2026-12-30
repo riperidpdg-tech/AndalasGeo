@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
@@ -167,9 +169,71 @@ export function createApp(): express.Express {
     });
   });
 
+  const tileDirs = [
+    path.resolve(process.cwd(), 'data'),
+    path.resolve(process.cwd(), 'public', 'tiles'),
+  ];
+
+  const resolveLocalTile = (filename: string): string | null => {
+    if (!filename || !/^[a-zA-Z0-9._-]+\.pmtiles$/.test(filename)) {
+      return null;
+    }
+    for (const dir of tileDirs) {
+      const candidate = path.resolve(dir, filename);
+      if (candidate.startsWith(dir + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  // HTTP Range-capable PMTiles endpoint so self-hosted indonesia.pmtiles works cleanly
+  app.get('/tiles/:filename', (req, res) => {
+    const filePath = resolveLocalTile(req.params.filename);
+    if (!filePath) {
+      res.status(404).json({
+        error: `File ${req.params.filename} tidak ditemukan di folder data/ atau public/tiles/.`,
+      });
+      return;
+    }
+
+    const stat = fs.statSync(filePath);
+    const totalSize = stat.size;
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    const range = req.headers.range;
+    if (!range) {
+      res.status(200);
+      res.setHeader('Content-Length', String(totalSize));
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match) {
+      res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+      return;
+    }
+
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+      res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+      return;
+    }
+
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+  });
+
   // Basemap configuration (PMTiles / OSM PBF)
   app.get('/api/v1/config/basemap', (_req, res) => {
-    res.json(basemapConfig);
+    const localPmtilesAvailable = Boolean(resolveLocalTile('indonesia.pmtiles'));
+    res.json({ ...basemapConfig, localPmtilesAvailable });
   });
 
   app.post('/api/v1/config/basemap', (req, res) => {
@@ -199,7 +263,8 @@ export function createApp(): express.Express {
         tileSourceLabel: 'Basemap Kartografi Jabodetabek (Fallback Aktif)',
       };
     }
-    res.json(basemapConfig);
+    const localPmtilesAvailable = Boolean(resolveLocalTile('indonesia.pmtiles'));
+    res.json({ ...basemapConfig, localPmtilesAvailable });
   });
 
   // 1. Routing Engine Endpoint

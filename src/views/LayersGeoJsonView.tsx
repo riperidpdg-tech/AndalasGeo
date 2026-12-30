@@ -17,7 +17,10 @@ interface LayersGeoJsonViewProps {
   networkNodes: GraphNode[];
   customLayers: CustomLayer[];
   basemapConfig: BasemapConfig;
+  localPmtilesFile?: File | null;
   showOsmRaster: boolean;
+  onOpenBasemapModal?: () => void;
+  onEnableOsm?: () => void;
   onRefreshLayers: () => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
@@ -58,7 +61,10 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   networkNodes,
   customLayers,
   basemapConfig,
+  localPmtilesFile,
   showOsmRaster,
+  onOpenBasemapModal,
+  onEnableOsm,
   onRefreshLayers,
   onNotify,
 }) => {
@@ -376,7 +382,10 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
             pois={pois}
             showPois
             basemapConfig={basemapConfig}
+            localPmtilesFile={localPmtilesFile}
             showOsmRaster={showOsmRaster}
+            onOpenBasemapModal={onOpenBasemapModal}
+            onEnableOsm={onEnableOsm}
             focusCoord={focusCoord}
           />
         </div>

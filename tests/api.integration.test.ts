@@ -47,6 +47,14 @@ describe('AndalasGeo REST API integration', () => {
       .send({ mode: 'pmtiles', pmtilesUrl: 'https://cdn.example.com/indonesia.pmtiles' });
     expect(ok.status).toBe(200);
     expect(ok.body.mode).toBe('pmtiles');
+    expect(typeof ok.body.localPmtilesAvailable).toBe('boolean');
+
+    const missingTile = await request(app).get('/tiles/indonesia.pmtiles');
+    expect(missingTile.status).toBe(404);
+    expect(missingTile.body.error).toContain('tidak ditemukan');
+
+    const traversal = await request(app).get('/tiles/..%2Fpackage.json');
+    expect(traversal.status).toBe(404);
   });
 
   it('calculates route, hits cache on repeat call, and rejects invalid payload', async () => {

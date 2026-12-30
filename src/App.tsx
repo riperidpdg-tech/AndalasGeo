@@ -53,6 +53,7 @@ export default function App() {
     tileSourceLabel: 'Basemap Kartografi Jabodetabek',
   });
   const [showOsmRaster, setShowOsmRaster] = useState(false);
+  const [localPmtilesFile, setLocalPmtilesFile] = useState<File | null>(null);
   const [basemapModalOpen, setBasemapModalOpen] = useState(false);
   const [pmtilesDraftUrl, setPmtilesDraftUrl] = useState('');
   const [pmtilesDraftMode, setPmtilesDraftMode] = useState<'vector-fallback' | 'pmtiles'>('vector-fallback');
@@ -93,6 +94,16 @@ export default function App() {
   }, [notify]);
 
   const handleSaveBasemap = async () => {
+    if (pmtilesDraftMode === 'pmtiles' && localPmtilesFile && !pmtilesDraftUrl.trim()) {
+      setBasemapConfig((prev) => ({
+        ...prev,
+        mode: 'pmtiles',
+        tileSourceLabel: `PMTiles Lokal (${localPmtilesFile.name})`,
+      }));
+      setBasemapModalOpen(false);
+      notify(`Menampilkan ${localPmtilesFile.name} langsung di browser`);
+      return;
+    }
     try {
       const updated = await api.updateBasemapConfig({
         mode: pmtilesDraftMode,
@@ -218,7 +229,10 @@ export default function App() {
               networkNodes={networkNodes}
               customLayers={customLayers}
               basemapConfig={basemapConfig}
+              localPmtilesFile={localPmtilesFile}
               showOsmRaster={showOsmRaster}
+              onOpenBasemapModal={() => setBasemapModalOpen(true)}
+              onEnableOsm={() => setShowOsmRaster(true)}
               onNotify={notify}
               onRouteExportReady={(fn) => setRouteExporter(() => fn)}
             />
@@ -230,7 +244,10 @@ export default function App() {
               presets={presets}
               customLayers={customLayers}
               basemapConfig={basemapConfig}
+              localPmtilesFile={localPmtilesFile}
               showOsmRaster={showOsmRaster}
+              onOpenBasemapModal={() => setBasemapModalOpen(true)}
+              onEnableOsm={() => setShowOsmRaster(true)}
               onNotify={notify}
             />
           )}
@@ -240,7 +257,10 @@ export default function App() {
               networkNodes={networkNodes}
               customLayers={customLayers}
               basemapConfig={basemapConfig}
+              localPmtilesFile={localPmtilesFile}
               showOsmRaster={showOsmRaster}
+              onOpenBasemapModal={() => setBasemapModalOpen(true)}
+              onEnableOsm={() => setShowOsmRaster(true)}
               onRefreshLayers={refreshLayers}
               onNotify={notify}
             />
@@ -280,15 +300,57 @@ export default function App() {
               </div>
 
               {pmtilesDraftMode === 'pmtiles' && (
-                <div>
-                  <label className="block text-xs font-medium text-[#475569] mb-1">URL File PMTiles</label>
-                  <input
-                    type="text"
-                    value={pmtilesDraftUrl}
-                    onChange={(e) => setPmtilesDraftUrl(e.target.value)}
-                    placeholder="https://cdn.example.com/indonesia.pmtiles"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
-                  />
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-medium text-[#475569] mb-1">URL File PMTiles</label>
+                    <input
+                      type="text"
+                      value={pmtilesDraftUrl}
+                      onChange={(e) => {
+                        setPmtilesDraftUrl(e.target.value);
+                        if (localPmtilesFile) setLocalPmtilesFile(null);
+                      }}
+                      placeholder="/tiles/indonesia.pmtiles atau https://cdn.example.com/indonesia.pmtiles"
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                    />
+                    <p className="text-[11px] text-[#64748B] mt-1">
+                      Status server:{' '}
+                      <span className={basemapConfig.localPmtilesAvailable ? 'text-[#16A34A] font-medium' : 'text-[#D97706] font-medium'}>
+                        {basemapConfig.localPmtilesAvailable
+                          ? 'data/indonesia.pmtiles ditemukan'
+                          : 'data/indonesia.pmtiles belum ada di server'}
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-1.5">
+                    <div className="text-xs font-medium text-[#0F172A]">Atau buka file .pmtiles lokal (tanpa upload)</div>
+                    <input
+                      type="file"
+                      accept=".pmtiles"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        setLocalPmtilesFile(file);
+                        if (file) {
+                          setPmtilesDraftMode('pmtiles');
+                          notify(`Memuat ${file.name} langsung di browser`);
+                        }
+                      }}
+                      className="block w-full text-[11px] text-[#475569] file:mr-2.5 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-medium file:bg-[#0F766E] file:text-white hover:file:bg-[#115E59] cursor-pointer"
+                    />
+                    {localPmtilesFile && (
+                      <div className="flex items-center justify-between text-[11px] text-[#0F766E] font-mono pt-1">
+                        <span className="truncate">{localPmtilesFile.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setLocalPmtilesFile(null)}
+                          className="text-[#64748B] hover:text-[#DC2626] font-sans ml-2"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
