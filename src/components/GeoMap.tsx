@@ -884,12 +884,19 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         });
       } catch (err) {
         if (cancelled) return;
-        const reason = err instanceof Error ? err.message : 'Arsip tidak dapat dibaca';
+        const rawReason = err instanceof Error ? err.message : 'Arsip tidak dapat dibaca';
+        const isWrongMagic = /wrong magic number/i.test(rawReason);
+        const isDataPath = !useLocalFile && /^\/data\//i.test(basemapConfig?.pmtilesUrl || '');
+        const hint = isDataPath
+          ? 'Gunakan URL "/tiles/indonesia.pmtiles" (bukan "/data/indonesia.pmtiles"), lalu simpan file fisik di folder data/indonesia.pmtiles.'
+          : isWrongMagic
+            ? 'Server mengembalikan HTML/bukan file biner PMTiles yang valid. Pastikan file tersedia di data/indonesia.pmtiles atau gunakan URL HTTPS PMTiles.'
+            : rawReason;
         setPmtilesStatus({
           state: 'error',
           message: useLocalFile
-            ? `File PMTiles tidak valid: ${reason}`
-            : `PMTiles "${basemapConfig?.pmtilesUrl}" belum tersedia (${reason}). Menampilkan basemap Jabodetabek bawaan.`,
+            ? `File PMTiles tidak valid: ${hint}`
+            : `PMTiles "${basemapConfig?.pmtilesUrl}" belum tersedia. ${hint} Menampilkan basemap Jabodetabek bawaan.`,
         });
       }
     };
