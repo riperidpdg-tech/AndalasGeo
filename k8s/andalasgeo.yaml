@@ -1,0 +1,126 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: andalasgeo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: andalasgeo-config
+  namespace: andalasgeo
+data:
+  NODE_ENV: "production"
+  PORT: "3000"
+  OSM_PBF_PATH: "/data/indonesia.osm.pbf"
+  PMTILES_URL: "https://cdn.example.com/indonesia.pmtiles"
+  EVENT_BROKER_URL: "nats://nats-service:4222"
+  REDIS_URL: "redis://redis-service:6379"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: andalasgeo-api
+  namespace: andalasgeo
+  labels:
+    app: andalasgeo-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: andalasgeo-api
+  template:
+    metadata:
+      labels:
+        app: andalasgeo-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "3000"
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/andalasgeo/andalasgeo:latest
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: andalasgeo-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: andalasgeo-secrets
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 768Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: andalasgeo-api-service
+  namespace: andalasgeo
+spec:
+  selector:
+    app: andalasgeo-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
+  type: ClusterIP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: andalasgeo-api-hpa
+  namespace: andalasgeo
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: andalasgeo-api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: andalasgeo-ingress
+  namespace: andalasgeo
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+spec:
+  rules:
+    - host: geo.andalas.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: andalasgeo-api-service
+                port:
+                  number: 80

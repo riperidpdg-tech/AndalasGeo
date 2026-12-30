@@ -1,0 +1,103 @@
+services:
+  andalasgeo-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: andalasgeo-api
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgres://andalas:${POSTGRES_PASSWORD:-andalas_dev_pass}@postgis:5432/andalasgeo
+      REDIS_URL: redis://redis:6379
+      EVENT_BROKER_URL: nats://nats:4222
+      PMTILES_URL: /tiles/indonesia.pmtiles
+      OSM_PBF_PATH: /data/indonesia.osm.pbf
+    volumes:
+      - ./data:/data:ro
+    depends_on:
+      postgis:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_started
+    restart: unless-stopped
+
+  postgis:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: andalasgeo-postgis
+    environment:
+      POSTGRES_DB: andalasgeo
+      POSTGRES_USER: andalas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-andalas_dev_pass}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+      - ./server/db/postgisSchema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U andalas -d andalasgeo"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: andalasgeo-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: andalasgeo-nats
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: andalasgeo-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom_data:/prometheus
+    depends_on:
+      - andalasgeo-api
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: andalasgeo-grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-andalas_grafana}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana-dashboard.json:/etc/grafana/provisioning/dashboards/andalasgeo.json:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  postgis_data:
+  redis_data:
+  prom_data:
+  grafana_data:

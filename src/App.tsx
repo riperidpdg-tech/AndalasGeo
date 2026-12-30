@@ -1,0 +1,345 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  Download,
+  Layers,
+  Menu,
+  Navigation,
+  Route,
+  Settings2,
+  X,
+} from 'lucide-react';
+import { api } from './lib/api';
+import {
+  BasemapConfig,
+  CustomLayer,
+  GeoJsonFeatureCollection,
+  GraphNode,
+  LogisticsPreset,
+} from './shared/types';
+import { AnalyticsView } from './views/AnalyticsView';
+import { ApiDocsView } from './views/ApiDocsView';
+import { LayersGeoJsonView } from './views/LayersGeoJsonView';
+import { MatrixOptimizeView } from './views/MatrixOptimizeView';
+import { MonitoringView } from './views/MonitoringView';
+import { RoutingView } from './views/RoutingView';
+
+type ViewId = 'routing' | 'matrix' | 'layers' | 'analytics' | 'monitoring' | 'docs';
+
+const NAV_ITEMS: Array<{ id: ViewId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'routing', label: 'Peta & Routing', icon: Navigation },
+  { id: 'matrix', label: 'Matrix & Optimasi', icon: Route },
+  { id: 'layers', label: 'Layer & GeoJSON', icon: Layers },
+  { id: 'analytics', label: 'Analitik', icon: BarChart3 },
+  { id: 'monitoring', label: 'Monitoring', icon: Activity },
+  { id: 'docs', label: 'API & SDK', icon: BookOpen },
+];
+
+export default function App() {
+  const [activeView, setActiveView] = useState<ViewId>('routing');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [networkEdges, setNetworkEdges] = useState<GeoJsonFeatureCollection | null>(null);
+  const [networkNodes, setNetworkNodes] = useState<GraphNode[]>([]);
+  const [presets, setPresets] = useState<LogisticsPreset[]>([]);
+  const [customLayers, setCustomLayers] = useState<CustomLayer[]>([]);
+
+  const [basemapConfig, setBasemapConfig] = useState<BasemapConfig>({
+    mode: 'vector-fallback',
+    pmtilesUrl: '',
+    osmPbfDataset: '/data/indonesia.osm.pbf',
+    tileSourceLabel: 'Basemap Kartografi Jabodetabek',
+  });
+  const [showOsmRaster, setShowOsmRaster] = useState(false);
+  const [basemapModalOpen, setBasemapModalOpen] = useState(false);
+  const [pmtilesDraftUrl, setPmtilesDraftUrl] = useState('');
+  const [pmtilesDraftMode, setPmtilesDraftMode] = useState<'vector-fallback' | 'pmtiles'>('vector-fallback');
+
+  const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
+  const [routeExporter, setRouteExporter] = useState<(() => void) | null>(null);
+
+  const notify = useCallback((msg: string, tone: 'success' | 'error' = 'success') => {
+    setToast({ msg, tone });
+    setTimeout(() => {
+      setToast((curr) => (curr?.msg === msg ? null : curr));
+    }, 3000);
+  }, []);
+
+  const refreshLayers = useCallback(async () => {
+    try {
+      const res = await api.getLayers();
+      setCustomLayers(res.layers);
+    } catch {
+      // Keep existing state
+    }
+  }, []);
+
+  useEffect(() => {
+    Promise.all([api.getNetwork(), api.getLayers(), api.getBasemapConfig()])
+      .then(([net, layers, bm]) => {
+        setNetworkEdges(net.edges);
+        setNetworkNodes(net.nodes);
+        setPresets(net.presets);
+        setCustomLayers(layers.layers);
+        setBasemapConfig(bm);
+        setPmtilesDraftUrl(bm.pmtilesUrl || '');
+        setPmtilesDraftMode(bm.mode);
+      })
+      .catch(() => {
+        notify('Gagal terhubung ke server AndalasGeo', 'error');
+      });
+  }, [notify]);
+
+  const handleSaveBasemap = async () => {
+    try {
+      const updated = await api.updateBasemapConfig({
+        mode: pmtilesDraftMode,
+        pmtilesUrl: pmtilesDraftUrl,
+      });
+      setBasemapConfig(updated);
+      setBasemapModalOpen(false);
+      notify('Konfigurasi basemap diperbarui');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'URL PMTiles tidak valid', 'error');
+    }
+  };
+
+  const activeNavLabel = NAV_ITEMS.find((i) => i.id === activeView)?.label || 'Peta & Routing';
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 bg-[#0F172A]/30 z-40 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* Left Workspace Sidebar */}
+      <aside
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-60 bg-white border-r border-[#E2E8F0] flex flex-col shrink-0 transition-transform lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="h-14 px-5 border-b border-[#E2E8F0] flex items-center justify-between">
+          <span className="text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap">
+            AndalasGeo
+          </span>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="lg:hidden p-1 text-[#64748B] hover:text-[#0F172A]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveView(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#F0FDFA] text-[#0F766E]'
+                    : 'text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-[#E2E8F0] text-xs text-[#64748B] space-y-1">
+          <div className="font-medium text-[#0F172A]">Jabodetabek Logistik</div>
+          <div>53 hub · 96 ruas arteri & tol</div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar Contract: Breadcrumb on left + at most 2 concise single-line actions on right */}
+        <header className="h-14 bg-white border-b border-[#E2E8F0] px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-1.5 text-[#475569] hover:bg-[#F1F5F9] rounded-md"
+              aria-label="Menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2 text-sm truncate">
+              <span className="text-[#64748B] hidden sm:inline">AndalasGeo</span>
+              <span className="text-[#CBD5E1] hidden sm:inline">/</span>
+              <span className="font-semibold text-[#0F172A] truncate">{activeNavLabel}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBasemapModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-[#E2E8F0] text-[#0F172A] rounded-lg hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Sumber Peta
+            </button>
+            {activeView === 'routing' && routeExporter && (
+              <button
+                type="button"
+                onClick={routeExporter}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#115E59] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Ekspor GeoJSON
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Active View */}
+        <main className="flex-1 min-w-0 overflow-auto">
+          {activeView === 'routing' && (
+            <RoutingView
+              networkEdges={networkEdges}
+              networkNodes={networkNodes}
+              customLayers={customLayers}
+              basemapConfig={basemapConfig}
+              showOsmRaster={showOsmRaster}
+              onNotify={notify}
+              onRouteExportReady={(fn) => setRouteExporter(() => fn)}
+            />
+          )}
+          {activeView === 'matrix' && (
+            <MatrixOptimizeView
+              networkEdges={networkEdges}
+              networkNodes={networkNodes}
+              presets={presets}
+              customLayers={customLayers}
+              basemapConfig={basemapConfig}
+              showOsmRaster={showOsmRaster}
+              onNotify={notify}
+            />
+          )}
+          {activeView === 'layers' && (
+            <LayersGeoJsonView
+              networkEdges={networkEdges}
+              networkNodes={networkNodes}
+              customLayers={customLayers}
+              basemapConfig={basemapConfig}
+              showOsmRaster={showOsmRaster}
+              onRefreshLayers={refreshLayers}
+              onNotify={notify}
+            />
+          )}
+          {activeView === 'analytics' && <AnalyticsView />}
+          {activeView === 'monitoring' && <MonitoringView onNotify={notify} />}
+          {activeView === 'docs' && <ApiDocsView />}
+        </main>
+      </div>
+
+      {/* Basemap Configuration Modal */}
+      {basemapModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">Konfigurasi Basemap & PMTiles</h3>
+              <button
+                type="button"
+                onClick={() => setBasemapModalOpen(false)}
+                className="text-[#64748B] hover:text-[#0F172A]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[#475569] mb-1">Mode Sumber Peta</label>
+                <select
+                  value={pmtilesDraftMode}
+                  onChange={(e) => setPmtilesDraftMode(e.target.value as 'vector-fallback' | 'pmtiles')}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#E2E8F0] rounded-lg"
+                >
+                  <option value="vector-fallback">Vektor Kartografi Jabodetabek (Bawaan)</option>
+                  <option value="pmtiles">URL PMTiles Kustom (indonesia.pmtiles)</option>
+                </select>
+              </div>
+
+              {pmtilesDraftMode === 'pmtiles' && (
+                <div>
+                  <label className="block text-xs font-medium text-[#475569] mb-1">URL File PMTiles</label>
+                  <input
+                    type="text"
+                    value={pmtilesDraftUrl}
+                    onChange={(e) => setPmtilesDraftUrl(e.target.value)}
+                    placeholder="https://cdn.example.com/indonesia.pmtiles"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center justify-between gap-3 p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-[#0F172A]">Overlay Tile OpenStreetMap</div>
+                  <div className="text-[11px] text-[#64748B]">Memerlukan akses internet ke tile.openstreetmap.org</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={showOsmRaster}
+                  onChange={(e) => setShowOsmRaster(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[#0F766E]"
+                />
+              </label>
+
+              <div className="text-[11px] text-[#64748B] font-mono">
+                Dataset produksi: {basemapConfig.osmPbfDataset}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F1F5F9]">
+              <button
+                type="button"
+                onClick={() => setBasemapModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveBasemap}
+                className="px-4 py-1.5 text-xs font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#115E59]"
+              >
+                Terapkan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium text-white ${
+            toast.tone === 'error' ? 'bg-[#DC2626]' : 'bg-[#0F172A]'
+          }`}
+        >
+          {toast.msg}
+        </div>
+      )}
+    </div>
+  );
+}

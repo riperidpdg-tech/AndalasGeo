@@ -1,0 +1,46 @@
+{
+  "title": "AndalasGeo Service Performance",
+  "schemaVersion": 39,
+  "tags": ["andalasgeo", "routing", "postgis", "redis"],
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "CPU Usage (%)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "andalasgeo_cpu_percent", "legendFormat": "CPU %" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Memory RSS (MB)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "andalasgeo_memory_rss_bytes / 1024 / 1024", "legendFormat": "RSS MB" }]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Request Latency p95 (s)",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(andalasgeo_http_request_duration_seconds_bucket[1m])) by (le, route))",
+          "legendFormat": "p95 {{route}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Cache Hit Rate (%)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "100 * (sum(andalasgeo_cache_hits_total) / clamp_min(sum(andalasgeo_cache_hits_total) + sum(andalasgeo_cache_misses_total), 1))",
+          "legendFormat": "Hit Rate %"
+        }
+      ]
+    }
+  ]
+}
