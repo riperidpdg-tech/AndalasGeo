@@ -148,6 +148,15 @@ export const api = {
       { method: 'DELETE' }
     ),
 
+  importExistingUpload: (filename: string, options?: { layerName?: string; layerColor?: string }) =>
+    requestJson<{ dataset: UploadedDatasetRecord; center: { lng: number; lat: number } | null }>(
+      `/api/v1/uploads/${encodeURIComponent(filename)}/import`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options || {}),
+      }
+    ),
+
   uploadDataset: (
     file: File,
     options?: {

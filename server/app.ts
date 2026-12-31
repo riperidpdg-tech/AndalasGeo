@@ -17,9 +17,11 @@ import { osmPbfIndex } from './services/osmPbfIndex.js';
 import { postgisImportRunner } from './services/postgisImportRunner.js';
 import { routingEngine } from './services/routingEngine.js';
 import { spatialStore } from './services/spatialStore.js';
+import { normalizeGeoJsonPayload } from './services/geoJsonParser.js';
 import {
   deleteUploadedDataset,
   handleStreamingDatasetUpload,
+  importExistingGeoJsonDataset,
   listUploadedDatasets,
   UploadError,
 } from './services/uploadService.js';
@@ -83,23 +85,11 @@ const optimizeSchema = z.object({
   avoidTolls: z.boolean().optional().default(false),
 });
 
-const geoJsonFeatureSchema = z.object({
-  type: z.literal('Feature'),
-  geometry: z.object({
-    type: z.enum(['Point', 'LineString', 'Polygon', 'MultiPoint', 'MultiLineString', 'MultiPolygon']),
-    coordinates: z.unknown(),
-  }),
-  properties: z.record(z.string(), z.unknown()).optional().default({}),
-});
-
 const importLayerSchema = z.object({
   name: z.string().trim().min(2).max(120),
   description: z.string().max(300).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-  data: z.object({
-    type: z.literal('FeatureCollection'),
-    features: z.array(geoJsonFeatureSchema).min(1).max(500),
-  }),
+  data: z.unknown(),
 });
 
 const basemapUpdateSchema = z.object({
@@ -205,6 +195,7 @@ export function createApp(): express.Express {
     next();
   });
 
+  app.use('/api/v1/layers/import', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   // Latency & Prometheus instrumentation middleware
@@ -467,6 +458,29 @@ export function createApp(): express.Express {
         return;
       }
       res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memproses upload.' });
+    }
+  });
+
+  app.post('/api/v1/uploads/:filename/import', requireSessionAdmin, async (req, res) => {
+    const start = performance.now();
+    try {
+      const result = await importExistingGeoJsonDataset(req.params.filename, tileDirs, {
+        layerName: typeof req.body?.layerName === 'string' ? req.body.layerName : undefined,
+        layerColor: typeof req.body?.layerColor === 'string' ? req.body.layerColor : undefined,
+      });
+      eventBus.publish({
+        type: 'layer.imported',
+        service: 'spatial-store',
+        summary: `Dataset ${result.dataset.filename} diimpor (${result.dataset.importedFeatureCount} fitur · ${spatialStore.getDriver()})`,
+        durationMs: Number((performance.now() - start).toFixed(2)),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof UploadError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengimpor file GeoJSON.' });
     }
   });
 
@@ -869,12 +883,31 @@ export function createApp(): express.Express {
       return;
     }
 
+    const normalizedFeatures = normalizeGeoJsonPayload(parsed.data.data);
+    if (normalizedFeatures.length === 0) {
+      res.status(400).json({
+        error: 'GeoJSON tidak memiliki fitur dengan geometri valid (Point, LineString, Polygon, Multi*, atau GeometryCollection).',
+      });
+      return;
+    }
+    if (normalizedFeatures.length > 25000) {
+      res.status(413).json({
+        error: 'Payload JSON langsung maksimal 25.000 fitur. Gunakan Upload Dataset Produksi (.geojson) untuk file lebih besar hingga 500 MB.',
+      });
+      return;
+    }
+
     try {
       const layer = await spatialStore.importLayer({
         name: parsed.data.name,
         description: parsed.data.description,
         color: parsed.data.color,
-        data: parsed.data.data,
+        data: {
+          type: 'FeatureCollection',
+          features: normalizedFeatures.slice(0, 10000),
+        },
+        allFeatures: normalizedFeatures,
+        totalFeatureCount: normalizedFeatures.length,
         source: 'import',
       });
 

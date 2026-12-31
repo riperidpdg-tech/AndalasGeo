@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Busboy from 'busboy';
 import { Request } from 'express';
-import { GeoJsonFeatureCollection, UploadedDatasetRecord } from '../../src/shared/types.js';
+import { UploadedDatasetRecord } from '../../src/shared/types.js';
+import { NormalizedFeature, parseGeoJsonFileStream } from './geoJsonParser.js';
 import { osmPbfIndex } from './osmPbfIndex.js';
 import { spatialStore } from './spatialStore.js';
 
 const PMTILES_MAGIC = Buffer.from('PMTiles', 'ascii');
-const MAX_GEOJSON_AUTO_IMPORT_BYTES = 25 * 1024 * 1024; // 25 MB safe in-memory FeatureCollection parse
+const MAX_GEOJSON_PREVIEW_FEATURES = 10000;
+const MAX_GEOJSON_PERSIST_IN_MEMORY_FEATURES = 100000;
 
 export type AllowedDatasetType = 'geojson' | 'pmtiles' | 'osm-pbf';
 
@@ -147,6 +149,118 @@ export function deleteUploadedDataset(filename: string, searchDirs: string[]): b
     }
   }
   return removed;
+}
+
+async function importGeoJsonFileIntoStore(
+  filePath: string,
+  filename: string,
+  sizeBytes: number,
+  options?: { layerName?: string; layerColor?: string }
+): Promise<{
+  layerId: string;
+  featureCount: number;
+  skippedInvalid: number;
+  previewTruncated: boolean;
+  center: { lng: number; lat: number } | null;
+}> {
+  const allFeatures: NormalizedFeature[] = [];
+  const summary = await parseGeoJsonFileStream(filePath, {
+    previewLimit: MAX_GEOJSON_PREVIEW_FEATURES,
+    onFeature: (feat) => {
+      if (allFeatures.length < MAX_GEOJSON_PERSIST_IN_MEMORY_FEATURES) {
+        allFeatures.push(feat);
+      }
+    },
+  });
+
+  if (summary.validFeatures === 0) {
+    throw new UploadError(
+      400,
+      'File GeoJSON tidak memiliki fitur dengan geometri valid (Point, LineString, Polygon, Multi*, atau GeometryCollection).'
+    );
+  }
+
+  const labelSize =
+    sizeBytes >= 1024 * 1024
+      ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${(sizeBytes / 1024).toFixed(1)} KB`;
+
+  const layer = await spatialStore.importLayer({
+    name:
+      options?.layerName?.trim() ||
+      filename.replace(/\.(geo)?json$/i, '').replace(/[-_]+/g, ' '),
+    description:
+      summary.skippedInvalid > 0
+        ? `Diunggah dari ${filename} (${labelSize}, ${summary.validFeatures} valid, ${summary.skippedInvalid} dilewati)`
+        : `Diunggah dari ${filename} (${labelSize})`,
+    color:
+      options?.layerColor && /^#[0-9a-fA-F]{6}$/.test(options.layerColor)
+        ? options.layerColor
+        : '#0369A1',
+    source: 'import',
+    totalFeatureCount: summary.validFeatures,
+    allFeatures,
+    data: {
+      type: 'FeatureCollection',
+      features: summary.previewFeatures,
+    },
+  });
+
+  return {
+    layerId: layer.id,
+    featureCount: layer.featureCount,
+    skippedInvalid: summary.skippedInvalid,
+    previewTruncated: summary.previewTruncated,
+    center: summary.center,
+  };
+}
+
+export async function importExistingGeoJsonDataset(
+  filename: string,
+  searchDirs: string[],
+  options?: { layerName?: string; layerColor?: string }
+): Promise<{
+  dataset: UploadedDatasetRecord;
+  center: { lng: number; lat: number } | null;
+}> {
+  const classified = classifyDatasetFilename(filename);
+  if (!classified || classified.sanitized !== filename || classified.type !== 'geojson') {
+    throw new UploadError(400, 'File bukan arsip GeoJSON (.geojson / .json) yang valid.');
+  }
+
+  let foundPath: string | null = null;
+  for (const dir of searchDirs) {
+    const candidate = path.resolve(dir, classified.sanitized);
+    if (isInsideDir(candidate, dir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      foundPath = candidate;
+      break;
+    }
+  }
+
+  if (!foundPath) {
+    throw new UploadError(404, `File ${filename} tidak ditemukan di penyimpanan server.`);
+  }
+
+  const stat = fs.statSync(foundPath);
+  const imported = await importGeoJsonFileIntoStore(foundPath, classified.sanitized, stat.size, options);
+  const indexedStatus = spatialStore.getDriver() === 'postgis' ? 'postgis-imported' : 'memory-imported';
+
+  const record: UploadedDatasetRecord = {
+    filename: classified.sanitized,
+    type: 'geojson',
+    sizeBytes: stat.size,
+    uploadedAt: stat.mtime.toISOString(),
+    importedLayerId: imported.layerId,
+    importedFeatureCount: imported.featureCount,
+    indexedStatus,
+  };
+
+  await spatialStore.recordUploadedDataset({
+    ...record,
+    storagePath: foundPath,
+  });
+
+  return { dataset: record, center: imported.center };
 }
 
 export class UploadError extends Error {
@@ -317,38 +431,26 @@ export async function handleStreamingDatasetUpload(
           let importedFeatureCount: number | undefined;
           let indexedStatus = classified.type === 'pmtiles' ? 'disk-pmtiles' : 'disk-ready';
 
-          if (classified.type === 'geojson' && bytesWritten <= MAX_GEOJSON_AUTO_IMPORT_BYTES) {
-            const rawText = fs.readFileSync(tempFilePath, 'utf-8');
-            let parsed: unknown;
+          if (classified.type === 'geojson') {
+            let imported: Awaited<ReturnType<typeof importGeoJsonFileIntoStore>>;
             try {
-              parsed = JSON.parse(rawText);
-            } catch {
-              fail(400, 'File GeoJSON tidak dapat diparse sebagai JSON yang valid.');
+              imported = await importGeoJsonFileIntoStore(tempFilePath, classified.sanitized, bytesWritten, {
+                layerName: layerNameOverride,
+                layerColor: layerColorOverride,
+              });
+            } catch (err) {
+              if (err instanceof UploadError) {
+                fail(err.statusCode, err.message);
+                return;
+              }
+              fail(
+                400,
+                err instanceof Error ? err.message : 'File GeoJSON tidak dapat diparse sebagai JSON yang valid.'
+              );
               return;
             }
-
-            const fc = parsed as Partial<GeoJsonFeatureCollection>;
-            if (fc?.type !== 'FeatureCollection' || !Array.isArray(fc.features) || fc.features.length === 0) {
-              fail(400, 'GeoJSON harus berupa FeatureCollection dengan minimal 1 fitur.');
-              return;
-            }
-
-            // Cap auto-imported preview layer features at 5000 for responsive rendering
-            const trimmedFeatures = fc.features.slice(0, 5000);
-            const layer = await spatialStore.importLayer({
-              name:
-                layerNameOverride ||
-                classified.sanitized.replace(/\.(geo)?json$/i, '').replace(/[-_]+/g, ' '),
-              description: `Diunggah dari ${classified.sanitized} (${(bytesWritten / 1024).toFixed(1)} KB)`,
-              color: layerColorOverride || '#0369A1',
-              source: 'import',
-              data: {
-                type: 'FeatureCollection',
-                features: trimmedFeatures,
-              },
-            });
-            importedLayerId = layer.id;
-            importedFeatureCount = layer.featureCount;
+            importedLayerId = imported.layerId;
+            importedFeatureCount = imported.featureCount;
             indexedStatus = spatialStore.getDriver() === 'postgis' ? 'postgis-imported' : 'memory-imported';
           }
 
@@ -392,12 +494,12 @@ export async function handleStreamingDatasetUpload(
         }
       };
 
-      if (writeStream && !writeStream.writableEnded) {
-        writeStream.once('finish', finishWrite);
-      } else if (writeStream && writeStream.writableFinished) {
-        finishWrite();
+      if (writeStream && !writeStream.writableFinished) {
+        writeStream.once('finish', () => {
+          void finishWrite();
+        });
       } else {
-        setTimeout(finishWrite, 10);
+        void finishWrite();
       }
     });
 

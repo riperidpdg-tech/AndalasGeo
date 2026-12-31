@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Database, Download, Eye, EyeOff, HardDriveUpload, Map as MapIcon, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
+import { Database, Download, Eye, EyeOff, HardDriveUpload, LocateFixed, Map as MapIcon, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
 import { GeoMap } from '../components/GeoMap';
 import { api, UploadProgressInfo, UploadTaskHandle } from '../lib/api';
 import { CATEGORY_LABELS, formatDistanceKm } from '../lib/format';
@@ -45,6 +45,32 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${bytes} B`;
+}
+
+function findFirstCoord(coords: unknown): { lng: number; lat: number } | null {
+  if (!Array.isArray(coords)) return null;
+  if (
+    coords.length >= 2 &&
+    typeof coords[0] === 'number' &&
+    typeof coords[1] === 'number' &&
+    Number.isFinite(coords[0]) &&
+    Number.isFinite(coords[1])
+  ) {
+    return { lng: coords[0], lat: coords[1] };
+  }
+  for (const child of coords) {
+    const found = findFirstCoord(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findLayerCenter(layer: CustomLayer): { lng: number; lat: number } | null {
+  for (const f of layer.data?.features || []) {
+    const c = findFirstCoord(f?.geometry?.coordinates);
+    if (c) return c;
+  }
+  return null;
 }
 
 const SAMPLE_IMPORT_GEOJSON = JSON.stringify(
@@ -114,8 +140,10 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   const [uploadProgress, setUploadProgress] = useState<UploadProgressInfo | null>(null);
   const [uploadingFileName, setUploadingFileName] = useState<string | null>(null);
   const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(null);
+  const [importingDatasetName, setImportingDatasetName] = useState<string | null>(null);
   const uploadTaskRef = useRef<UploadTaskHandle | null>(null);
   const streamInputRef = useRef<HTMLInputElement>(null);
+  const layerFileInputRef = useRef<HTMLInputElement>(null);
 
   // OSM PBF & PostGIS Index status
   const [indexStatus, setIndexStatus] = useState<IndexStatusSnapshot | null>(null);
@@ -271,8 +299,17 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
       if (dataset.importedLayerId) {
         await onRefreshLayers();
         await loadPois();
+        const refreshed = await api.getLayers().catch(() => null);
+        const match = refreshed?.layers.find((l) => l.id === dataset.importedLayerId);
+        const center = match ? findLayerCenter(match) : null;
+        if (center) setFocusCoord({ ...center, zoom: 11.5 });
         onNotify(
           `Dataset ${dataset.filename} berhasil diunggah & diimpor (${dataset.importedFeatureCount} fitur)`
+        );
+      } else if (dataset.type === 'geojson') {
+        onNotify(
+          `File ${dataset.filename} tersimpan, namun belum ada fitur terimpor. Klik "Impor" pada daftar dataset.`,
+          'error'
         );
       } else {
         onNotify(`Dataset ${dataset.filename} (${formatBytes(dataset.sizeBytes)}) tersimpan di server`);
@@ -283,6 +320,27 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
       uploadTaskRef.current = null;
       setUploadingFileName(null);
       setUploadProgress(null);
+    }
+  };
+
+  const handleImportExistingDataset = async (filename: string) => {
+    setImportingDatasetName(filename);
+    try {
+      const res = await api.importExistingUpload(filename);
+      await loadUploads();
+      await onRefreshLayers();
+      await loadIndexStatus();
+      await loadPois();
+      if (res.center) {
+        setFocusCoord({ ...res.center, zoom: 11.5 });
+      }
+      onNotify(
+        `Dataset ${res.dataset.filename} berhasil diimpor (${res.dataset.importedFeatureCount ?? 0} fitur)`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengimpor file GeoJSON', 'error');
+    } finally {
+      setImportingDatasetName(null);
     }
   };
 
@@ -304,25 +362,19 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    // Redirect large GeoJSON files (> 1.5 MB) to the streaming 500 MB server uploader
-    if (file.size > 1_500_000) {
-      void handleStreamingFileSelected(e);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setGeojsonText(String(reader.result || ''));
-      setLayerName(file.name.replace(/\.(geo)?json$/i, ''));
-      setImportOpen(true);
-    };
-    reader.readAsText(file);
+    // Always route GeoJSON file uploads through the streaming 500 MB endpoint
+    // so large files, non-FeatureCollection variants, BOM, and PostGIS persistence work identically.
+    void handleStreamingFileSelected(e).finally(() => {
+      if (layerFileInputRef.current) layerFileInputRef.current.value = '';
+    });
   };
 
   const handleImportSubmit = async () => {
     setImporting(true);
     try {
-      const parsed = JSON.parse(geojsonText) as GeoJsonFeatureCollection;
-      await api.importLayer({
+      const cleaned = geojsonText.replace(/^\uFEFF/, '').trim();
+      const parsed = JSON.parse(cleaned) as GeoJsonFeatureCollection;
+      const { layer } = await api.importLayer({
         name: layerName,
         color: layerColor,
         data: parsed,
@@ -330,8 +382,10 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
       await onRefreshLayers();
       await loadIndexStatus();
       await loadPois();
+      const center = findLayerCenter(layer);
+      if (center) setFocusCoord({ ...center, zoom: 11.5 });
       setImportOpen(false);
-      onNotify(`Layer "${layerName}" berhasil diimpor & diindeks`);
+      onNotify(`Layer "${layer.name}" berhasil diimpor (${layer.featureCount} fitur)`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Format GeoJSON tidak valid', 'error');
     } finally {
@@ -502,9 +556,25 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                       </div>
                       <div className="text-[11px] text-[#64748B] font-mono tabular-nums">
                         {ds.type} · {formatBytes(ds.sizeBytes)}
+                        {ds.type === 'geojson' &&
+                          (ds.importedFeatureCount
+                            ? ` · ${ds.importedFeatureCount.toLocaleString('id-ID')} fitur`
+                            : ' · belum diimpor')}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {ds.type === 'geojson' && !ds.importedLayerId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleImportExistingDataset(ds.filename)}
+                          disabled={importingDatasetName === ds.filename}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0369A1] bg-[#F0F9FF] rounded hover:bg-[#E0F2FE] disabled:opacity-50"
+                          title="Impor file GeoJSON ini ke Custom Layer & PostGIS"
+                        >
+                          <Database className="w-3 h-3" />
+                          {importingDatasetName === ds.filename ? 'Mengimpor...' : 'Impor'}
+                        </button>
+                      )}
                       {ds.type === 'pmtiles' && ds.tileUrl && onActivateServerPmtiles && (
                         <button
                           type="button"
@@ -563,7 +633,14 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                 <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#F1F5F9] text-[#0F172A] rounded-md hover:bg-[#E2E8F0] cursor-pointer whitespace-nowrap">
                   <Upload className="w-3.5 h-3.5" />
                   File
-                  <input type="file" accept=".geojson,.json" onChange={handleFileUpload} className="hidden" />
+                  <input
+                    ref={layerFileInputRef}
+                    type="file"
+                    accept=".geojson,.json"
+                    onChange={handleFileUpload}
+                    disabled={Boolean(uploadingFileName)}
+                    className="hidden"
+                  />
                 </label>
                 <button
                   type="button"
@@ -640,6 +717,17 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const c = findLayerCenter(layer);
+                        if (c) setFocusCoord({ ...c, zoom: 11.5 });
+                      }}
+                      className="p-1.5 text-[#475569] hover:text-[#0F766E] rounded hover:bg-[#F1F5F9]"
+                      title="Fokus peta ke layer"
+                    >
+                      <LocateFixed className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleToggleLayer(layer)}

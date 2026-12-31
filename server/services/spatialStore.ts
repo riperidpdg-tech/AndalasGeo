@@ -80,12 +80,15 @@ function extractGeometryCentroid(geometry: { type: string; coordinates: unknown 
 export function extractPoisFromFeatureCollection(
   layerId: string,
   layerName: string,
-  fc: GeoJsonFeatureCollection
+  fc: GeoJsonFeatureCollection,
+  maxPois = 25000
 ): PoiItem[] {
   const extracted: PoiItem[] = [];
-  fc.features.forEach((feature, idx) => {
+  for (let idx = 0; idx < fc.features.length && extracted.length < maxPois; idx += 1) {
+    const feature = fc.features[idx];
+    if (!feature || !feature.geometry) continue;
     const center = extractGeometryCentroid(feature.geometry);
-    if (!center) return;
+    if (!center) continue;
     const props = (feature.properties || {}) as Record<string, unknown>;
     const rawName = String(
       props.name ||
@@ -95,7 +98,7 @@ export function extractPoisFromFeatureCollection(
         props.ref ||
         `${layerName} #${idx + 1}`
     ).trim();
-    if (!rawName) return;
+    if (!rawName) continue;
 
     const district = String(props.district || props.kecamatan || props.suburb || layerName).trim();
     const city = String(props.city || props.kota || props.kabupaten || props.province || 'Layer Impor').trim();
@@ -115,7 +118,7 @@ export function extractPoisFromFeatureCollection(
       source: 'postgis-import',
       layerId,
     });
-  });
+  }
   return extracted;
 }
 
@@ -801,23 +804,39 @@ export class SpatialStore {
     color?: string;
     data: GeoJsonFeatureCollection;
     source?: 'import' | 'api';
+    totalFeatureCount?: number;
+    allFeatures?: GeoJsonFeatureCollection['features'];
   }): Promise<CustomLayer> {
     await this.ensureReady();
-    const geomTypes = Array.from(new Set(input.data.features.map((f) => f.geometry.type)));
+    const previewFeatures = input.data.features.filter((f) => f && f.geometry);
+    const persistFeatures = (input.allFeatures ?? previewFeatures).filter((f) => f && f.geometry);
+    if (previewFeatures.length === 0 && persistFeatures.length === 0) {
+      throw new Error('GeoJSON tidak memiliki fitur dengan geometri valid.');
+    }
+
+    const geomTypes = Array.from(new Set(previewFeatures.map((f) => f.geometry.type)));
     const layer: CustomLayer = {
       id: `layer_${crypto.randomBytes(4).toString('hex')}`,
       name: input.name.trim(),
       description: input.description?.trim() || 'Layer kustom hasil impor GeoJSON.',
       color: input.color && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#0F766E',
       geometryType: geomTypes.length === 1 ? geomTypes[0] : 'Mixed',
-      featureCount: input.data.features.length,
+      featureCount: input.totalFeatureCount ?? persistFeatures.length,
       visible: true,
       createdAt: new Date().toISOString(),
       source: input.source ?? 'import',
-      data: input.data,
+      data: {
+        type: 'FeatureCollection',
+        features: previewFeatures,
+      },
     };
 
-    const extractedPois = extractPoisFromFeatureCollection(layer.id, layer.name, layer.data);
+    const extractedPois = extractPoisFromFeatureCollection(
+      layer.id,
+      layer.name,
+      { type: 'FeatureCollection', features: persistFeatures },
+      25000
+    );
 
     if (this.pgPool && this.driver === 'postgis') {
       const client = await this.pgPool.connect();
@@ -839,7 +858,7 @@ export class SpatialStore {
           ]
         );
 
-        for (const feature of layer.data.features) {
+        for (const feature of persistFeatures) {
           await client.query(
             `INSERT INTO custom_layer_features (layer_id, properties, geom)
              VALUES ($1, $2::jsonb, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326))`,
