@@ -529,6 +529,7 @@ export default function App() {
               mapStyleTheme={mapStyleTheme}
               onNotify={notify}
               onRouteExportReady={(fn) => setRouteExporter(() => fn)}
+              onOpenLayersView={() => setActiveView('layers')}
             />
           )}
           {activeView === 'matrix' && (

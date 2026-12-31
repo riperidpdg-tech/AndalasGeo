@@ -143,6 +143,8 @@ export interface OptimizeResponse {
   computeTimeMs: number;
 }
 
+export type GeoDataSource = 'osm-pbf' | 'postgis-import' | 'seed' | 'coord';
+
 export interface PoiItem {
   id: string;
   name: string;
@@ -154,6 +156,20 @@ export interface PoiItem {
   lat: number;
   postalCode: string;
   distanceMeters?: number;
+  source?: GeoDataSource;
+  layerId?: string;
+}
+
+export interface ReverseGeocodeResult {
+  label: string;
+  address: string;
+  district: string;
+  city: string;
+  distanceMeters: number;
+  lng: number;
+  lat: number;
+  source: GeoDataSource;
+  poi: PoiItem;
 }
 
 export interface GeoJsonFeatureCollection {
@@ -351,4 +367,44 @@ export interface UploadedDatasetRecord {
   tileUrl?: string;
   importedLayerId?: string;
   importedFeatureCount?: number;
+  indexedStatus?: string;
 }
+
+export interface IndexStatusSnapshot {
+  postgis: {
+    driver: 'memory-spatial' | 'postgis';
+    connected: boolean;
+    customLayersCount: number;
+    importedPoisCount: number;
+    seedPoisCount: number;
+    uploadedDatasetsCount: number;
+    lastError: string | null;
+  };
+  osmPbf: {
+    path: string | null;
+    available: boolean;
+    sizeBytes: number;
+    indexDir: string;
+    indexed: boolean;
+    indexedCount: number;
+    gridCells: number;
+    building: boolean;
+    progressBlobs: number;
+    builtAt: string | null;
+    lastError: string | null;
+    stale: boolean;
+  };
+  optionalPostgisImport: {
+    enabled: boolean;
+    scriptPath: string;
+    osm2pgsqlAvailable: boolean;
+    imposmAvailable: boolean;
+    running: boolean;
+    engine: 'osm2pgsql' | 'imposm' | null;
+    startedAt: string | null;
+    finishedAt: string | null;
+    exitCode: number | null;
+    lastOutput: string;
+  };
+}
+

@@ -13,6 +13,8 @@ import { eventBus } from './services/eventBus.js';
 import { isSafeExternalUrl, isValidCoord } from './services/geoMath.js';
 import { metricsService } from './services/metricsService.js';
 import { fetchOsrmRoute } from './services/osrmService.js';
+import { osmPbfIndex } from './services/osmPbfIndex.js';
+import { postgisImportRunner } from './services/postgisImportRunner.js';
 import { routingEngine } from './services/routingEngine.js';
 import { spatialStore } from './services/spatialStore.js';
 import {
@@ -175,6 +177,11 @@ export function createApp(): express.Express {
         ? 'PMTiles Kustom (indonesia.pmtiles)'
         : 'Basemap Kartografi Jabodetabek (Fallback Aktif)',
   };
+
+  if (process.env.VITEST !== 'true') {
+    void spatialStore.ensureReady();
+    void osmPbfIndex.ensureAutoIndexed();
+  }
 
   // Safe CORS configuration
   const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
@@ -463,12 +470,13 @@ export function createApp(): express.Express {
     }
   });
 
-  app.delete('/api/v1/uploads/:filename', requireSessionAdmin, (req, res) => {
+  app.delete('/api/v1/uploads/:filename', requireSessionAdmin, async (req, res) => {
     const removed = deleteUploadedDataset(req.params.filename, tileDirs);
     if (!removed) {
       res.status(404).json({ error: 'Dataset tidak ditemukan atau nama file tidak valid.' });
       return;
     }
+    await spatialStore.deleteUploadedDatasetMetadata(req.params.filename);
     eventBus.publish({
       type: 'dataset.deleted',
       service: 'upload-service',
@@ -476,6 +484,57 @@ export function createApp(): express.Express {
       durationMs: 0.7,
     });
     res.json({ deleted: true, filename: req.params.filename });
+  });
+
+  // Spatial Index Status & Rebuild (OSM PBF + PostGIS — admin session only)
+  app.get('/api/v1/index/status', requireSessionAdmin, async (_req, res) => {
+    await spatialStore.ensureReady();
+    res.json({
+      postgis: spatialStore.getPostgisStatus(),
+      osmPbf: osmPbfIndex.getStatus(),
+      optionalPostgisImport: postgisImportRunner.getStatus(),
+    });
+  });
+
+  app.post('/api/v1/index/osm-pbf/rebuild', requireSessionAdmin, async (_req, res) => {
+    const status = osmPbfIndex.getStatus();
+    if (!status.available) {
+      res.status(404).json({
+        error: 'File indonesia.osm.pbf belum ditemukan di folder data server (/data atau ./data).',
+      });
+      return;
+    }
+    if (status.building) {
+      res.status(409).json({
+        error: 'Proses pembangunan indeks OSM PBF sedang berjalan.',
+        osmPbf: status,
+      });
+      return;
+    }
+
+    // Start async rebuild so large national PBFs do not time out the HTTP request
+    void osmPbfIndex.rebuildIndex().catch(() => {});
+    eventBus.publish({
+      type: 'poi.searched',
+      service: 'osm-pbf-index',
+      summary: `Rebuild indeks ${path.basename(status.path || 'indonesia.osm.pbf')} dimulai`,
+      durationMs: 1.0,
+    });
+    res.status(202).json({
+      started: true,
+      message: 'Pembangunan indeks indonesia.osm.pbf dimulai di latar belakang.',
+      osmPbf: osmPbfIndex.getStatus(),
+    });
+  });
+
+  app.post('/api/v1/index/postgis-import', requireSessionAdmin, (req, res) => {
+    const engine = req.body?.engine === 'imposm' ? 'imposm' : 'osm2pgsql';
+    const result = postgisImportRunner.start(engine);
+    if (!result.started) {
+      res.status(409).json({ error: result.message, optionalPostgisImport: result.status });
+      return;
+    }
+    res.status(202).json(result);
   });
 
   // HTTP Range-capable PMTiles endpoint (supports /tiles/:filename and /data/:filename for Docker mounts)
@@ -713,12 +772,12 @@ export function createApp(): express.Express {
     res.json({ ...result, cacheHit: false, computeTimeMs });
   });
 
-  // 4. Autocomplete
-  app.get('/api/v1/autocomplete', (req, res) => {
+  // 4. Autocomplete (OSM PBF + PostGIS imported + seed fallback)
+  app.get('/api/v1/autocomplete', async (req, res) => {
     const start = performance.now();
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const limit = Math.max(1, Math.min(20, Number(req.query.limit) || 8));
-    const results = spatialStore.autocomplete(q, limit);
+    const results = await spatialStore.autocompleteAsync(q, limit);
     res.json({
       query: q,
       count: results.length,
@@ -727,41 +786,41 @@ export function createApp(): express.Express {
     });
   });
 
-  // 5. Forward Geocode
-  app.get('/api/v1/geocode', (req, res) => {
+  // 5. Forward Geocode (OSM PBF + PostGIS imported + seed fallback)
+  app.get('/api/v1/geocode', async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (!q) {
       res.status(400).json({ error: 'Parameter q wajib diisi' });
       return;
     }
-    const match = spatialStore.geocode(q);
+    const match = await spatialStore.geocodeAsync(q);
     eventBus.publish({
       type: 'geocode.queried',
       service: 'geocode-service',
-      summary: `Forward geocode "${q}" → ${match ? match.name : 'tidak ditemukan'}`,
+      summary: `Forward geocode "${q}" → ${match ? `${match.name} (${match.source || 'seed'})` : 'tidak ditemukan'}`,
       durationMs: 1.2,
     });
     if (!match) {
-      res.status(404).json({ error: 'Alamat tidak ditemukan di indeks Jabodetabek' });
+      res.status(404).json({ error: 'Alamat tidak ditemukan pada indeks OSM PBF maupun PostGIS.' });
       return;
     }
     res.json({ result: match });
   });
 
-  // 6. Reverse Geocode
-  app.get('/api/v1/reverse', (req, res) => {
+  // 6. Reverse Geocode (OSM PBF + PostGIS imported + seed fallback)
+  app.get('/api/v1/reverse', async (req, res) => {
     const lng = Number(req.query.lng);
     const lat = Number(req.query.lat);
     if (!isValidCoord({ lng, lat })) {
       res.status(400).json({ error: 'Parameter lng dan lat tidak valid' });
       return;
     }
-    const result = spatialStore.reverseGeocode(lng, lat);
+    const result = await spatialStore.reverseGeocodeAsync(lng, lat);
     res.json({ result });
   });
 
-  // 7. POI Search (PostGIS ST_DWithin parity)
-  app.get('/api/v1/pois', (req, res) => {
+  // 7. POI Search (OSM PBF + PostGIS ST_DWithin + imported layers)
+  app.get('/api/v1/pois', async (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q : undefined;
     const rawCat = typeof req.query.category === 'string' ? req.query.category : undefined;
     const category = rawCat && poiCategories.includes(rawCat as PoiCategory)
@@ -773,7 +832,7 @@ export function createApp(): express.Express {
     const radiusMeters = req.query.radius !== undefined ? Number(req.query.radius) : undefined;
     const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
 
-    const results = spatialStore.searchPois({
+    const results = await spatialStore.searchPoisAsync({
       query,
       category,
       city,
@@ -797,43 +856,48 @@ export function createApp(): express.Express {
     });
   });
 
-  // 8. Custom Layers GeoJSON CRUD
-  app.get('/api/v1/layers', (_req, res) => {
+  // 8. Custom Layers GeoJSON CRUD (persisted in PostGIS when connected)
+  app.get('/api/v1/layers', async (_req, res) => {
+    await spatialStore.ensureReady();
     res.json({ layers: spatialStore.getLayers() });
   });
 
-  app.post('/api/v1/layers/import', (req, res) => {
+  app.post('/api/v1/layers/import', async (req, res) => {
     const parsed = importLayerSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Format GeoJSON tidak valid', details: parsed.error.flatten() });
       return;
     }
 
-    const layer = spatialStore.importLayer({
-      name: parsed.data.name,
-      description: parsed.data.description,
-      color: parsed.data.color,
-      data: parsed.data.data,
-      source: 'import',
-    });
+    try {
+      const layer = await spatialStore.importLayer({
+        name: parsed.data.name,
+        description: parsed.data.description,
+        color: parsed.data.color,
+        data: parsed.data.data,
+        source: 'import',
+      });
 
-    eventBus.publish({
-      type: 'layer.imported',
-      service: 'spatial-store',
-      summary: `Layer "${layer.name}" diimpor (${layer.featureCount} fitur)`,
-      durationMs: 2.1,
-    });
+      eventBus.publish({
+        type: 'layer.imported',
+        service: 'spatial-store',
+        summary: `Layer "${layer.name}" diimpor (${layer.featureCount} fitur · ${spatialStore.getDriver()})`,
+        durationMs: 2.1,
+      });
 
-    res.status(201).json({ layer });
+      res.status(201).json({ layer });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan layer GeoJSON.' });
+    }
   });
 
-  app.patch('/api/v1/layers/:id', (req, res) => {
+  app.patch('/api/v1/layers/:id', async (req, res) => {
     const visible = typeof req.body?.visible === 'boolean' ? req.body.visible : undefined;
     if (visible === undefined) {
       res.status(400).json({ error: 'Field visible (boolean) wajib diisi' });
       return;
     }
-    const updated = spatialStore.toggleLayerVisibility(req.params.id, visible);
+    const updated = await spatialStore.toggleLayerVisibility(req.params.id, visible);
     if (!updated) {
       res.status(404).json({ error: 'Layer tidak ditemukan' });
       return;
@@ -853,8 +917,8 @@ export function createApp(): express.Express {
     res.send(JSON.stringify(layer.data, null, 2));
   });
 
-  app.delete('/api/v1/layers/:id', (req, res) => {
-    const ok = spatialStore.deleteLayer(req.params.id);
+  app.delete('/api/v1/layers/:id', async (req, res) => {
+    const ok = await spatialStore.deleteLayer(req.params.id);
     if (!ok) {
       res.status(404).json({ error: 'Layer tidak ditemukan' });
       return;

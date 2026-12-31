@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS pois (
     category IN ('gudang', 'pelabuhan', 'bandara', 'ritel', 'spbu', 'rumah_sakit', 'stasiun', 'kantor')
   ),
   postal_code TEXT,
+  source TEXT NOT NULL DEFAULT 'seed' CHECK (source IN ('seed', 'import', 'osm-postgis')),
+  layer_id TEXT,
   geom geometry(Point, 4326) NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -23,6 +25,8 @@ CREATE INDEX IF NOT EXISTS idx_pois_geom_gist ON pois USING GIST (geom);
 CREATE INDEX IF NOT EXISTS idx_pois_name_trgm ON pois USING GIN (name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_pois_category ON pois (category);
 CREATE INDEX IF NOT EXISTS idx_pois_city ON pois (city);
+CREATE INDEX IF NOT EXISTS idx_pois_source ON pois (source);
+CREATE INDEX IF NOT EXISTS idx_pois_layer_id ON pois (layer_id);
 
 CREATE TABLE IF NOT EXISTS custom_layers (
   id TEXT PRIMARY KEY,
@@ -45,6 +49,18 @@ CREATE TABLE IF NOT EXISTS custom_layer_features (
 
 CREATE INDEX IF NOT EXISTS idx_layer_features_geom_gist ON custom_layer_features USING GIST (geom);
 CREATE INDEX IF NOT EXISTS idx_layer_features_layer_id ON custom_layer_features (layer_id);
+
+-- Metadata & indexing status for uploaded large files (.geojson, .pmtiles, .osm.pbf)
+CREATE TABLE IF NOT EXISTS uploaded_datasets (
+  filename TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('geojson', 'pmtiles', 'osm-pbf')),
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  storage_path TEXT NOT NULL,
+  indexed_status TEXT NOT NULL DEFAULT 'stored',
+  imported_layer_id TEXT REFERENCES custom_layers(id) ON DELETE SET NULL,
+  imported_feature_count INTEGER,
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- Authentication & API Key Management
 CREATE TABLE IF NOT EXISTS users (
@@ -72,7 +88,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 CREATE INDEX IF NOT EXISTS idx_api_keys_status ON api_keys (status);
 
 -- Example parameterized PostGIS radius search query:
--- SELECT id, name, address, district, city, category, postal_code,
+-- SELECT id, name, address, district, city, category, postal_code, source,
 --        ST_X(geom) AS lng, ST_Y(geom) AS lat,
 --        ST_Distance(geom::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distance_meters
 -- FROM pois

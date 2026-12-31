@@ -202,27 +202,57 @@ export const OPENAPI_SPEC = {
     '/reverse': {
       get: {
         tags: ['Geocode & POI'],
-        summary: 'Reverse geocode koordinat lat/lng ke alamat terdekat',
+        summary: 'Reverse geocode koordinat lat/lng menggunakan indeks indonesia.osm.pbf, PostGIS import, dan fallback demo',
         parameters: [
-          { name: 'lng', in: 'query', required: true, schema: { type: 'number' }, example: 106.8272 },
-          { name: 'lat', in: 'query', required: true, schema: { type: 'number' }, example: -6.1754 },
+          { name: 'lng', in: 'query', required: true, schema: { type: 'number' }, example: 105.95022 },
+          { name: 'lat', in: 'query', required: true, schema: { type: 'number' }, example: -6.31734 },
         ],
-        responses: { '200': { description: 'Informasi alamat & POI terdekat' } },
+        responses: { '200': { description: 'Informasi alamat, sumber data (osm-pbf | postgis-import | seed | coord), dan jarak' } },
+      },
+    },
+    '/index/status': {
+      get: {
+        tags: ['Geocode & POI'],
+        summary: 'Status indeks indonesia.osm.pbf, koneksi PostGIS, dan skrip opsional osm2pgsql/imposm',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Snapshot status indeks' } },
+      },
+    },
+    '/index/osm-pbf/rebuild': {
+      post: {
+        tags: ['Geocode & POI'],
+        summary: 'Bangun ulang indeks spasial ringan dari file indonesia.osm.pbf di latar belakang',
+        security: [{ BearerAuth: [] }],
+        responses: {
+          '202': { description: 'Rebuild indeks dimulai' },
+          '404': { description: 'File indonesia.osm.pbf tidak ditemukan' },
+        },
+      },
+    },
+    '/index/postgis-import': {
+      post: {
+        tags: ['Geocode & POI'],
+        summary: 'Pemicu opsional skrip import penuh osm2pgsql/imposm (perlu ENABLE_OSM_POSTGIS_IMPORT=true)',
+        security: [{ BearerAuth: [] }],
+        responses: {
+          '202': { description: 'Proses import dimulai' },
+          '409': { description: 'Pemicu dinonaktifkan atau binary tidak tersedia' },
+        },
       },
     },
     '/pois': {
       get: {
         tags: ['Geocode & POI'],
-        summary: 'Pencarian POI berdasarkan kategori, kota, atau radius (PostGIS ST_DWithin parity)',
+        summary: 'Pencarian POI gabungan dari indonesia.osm.pbf, PostGIS imported layers, dan seed',
         parameters: [
-          { name: 'q', in: 'query', required: false, schema: { type: 'string' }, example: 'gudang' },
-          { name: 'category', in: 'query', required: false, schema: { type: 'string' }, example: 'gudang' },
-          { name: 'city', in: 'query', required: false, schema: { type: 'string' }, example: 'Bekasi' },
+          { name: 'q', in: 'query', required: false, schema: { type: 'string' }, example: 'spbu' },
+          { name: 'category', in: 'query', required: false, schema: { type: 'string' }, example: 'spbu' },
+          { name: 'city', in: 'query', required: false, schema: { type: 'string' }, example: 'Pandeglang' },
           { name: 'lng', in: 'query', required: false, schema: { type: 'number' } },
           { name: 'lat', in: 'query', required: false, schema: { type: 'number' } },
           { name: 'radius', in: 'query', required: false, schema: { type: 'number' }, example: 10000 },
         ],
-        responses: { '200': { description: 'Daftar POI yang sesuai filter' } },
+        responses: { '200': { description: 'Daftar POI lengkap dengan field source' } },
       },
     },
     '/layers': {

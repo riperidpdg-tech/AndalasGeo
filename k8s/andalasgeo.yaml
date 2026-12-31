@@ -12,7 +12,11 @@ data:
   NODE_ENV: "production"
   PORT: "3000"
   OSM_PBF_PATH: "/data/indonesia.osm.pbf"
+  PMTILES_DIR: "/data"
   PMTILES_URL: "https://cdn.example.com/indonesia.pmtiles"
+  OSRM_URL: "https://router.project-osrm.org"
+  SESSION_TTL_HOURS: "12"
+  MAX_UPLOAD_MB: "500"
   EVENT_BROKER_URL: "nats://nats-service:4222"
   REDIS_URL: "redis://redis-service:6379"
 ---
@@ -51,6 +55,18 @@ spec:
                 secretKeyRef:
                   name: andalasgeo-secrets
                   key: DATABASE_URL
+            - name: ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: andalasgeo-secrets
+                  key: ADMIN_EMAIL
+                  optional: true
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: andalasgeo-secrets
+                  key: ADMIN_PASSWORD
+                  optional: true
           resources:
             requests:
               cpu: 200m
@@ -111,7 +127,8 @@ metadata:
   name: andalasgeo-ingress
   namespace: andalasgeo
   annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "512m"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
 spec:
   rules:
     - host: geo.andalas.local

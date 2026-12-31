@@ -20,6 +20,7 @@ RUN npm install --omit=dev --no-audit --no-fund && npm install --no-save tsx
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/src/shared ./src/shared
+COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/server.ts ./server.ts
 
 EXPOSE 3000

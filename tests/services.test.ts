@@ -48,8 +48,8 @@ describe('SpatialStore', () => {
     expect(nearby.every((p) => (p.distanceMeters ?? 999999) <= 6000)).toBe(true);
   });
 
-  it('imports, toggles, and deletes custom GeoJSON layers', () => {
-    const layer = store.importLayer({
+  it('imports, toggles, and deletes custom GeoJSON layers', async () => {
+    const layer = await store.importLayer({
       name: 'Test Layer',
       color: '#0369A1',
       data: {
@@ -64,9 +64,9 @@ describe('SpatialStore', () => {
       },
     });
     expect(store.getLayerById(layer.id)?.name).toBe('Test Layer');
-    expect(store.toggleLayerVisibility(layer.id, false)?.visible).toBe(false);
-    expect(store.deleteLayer(layer.id)).toBe(true);
-    expect(store.deleteLayer('nonexistent')).toBe(false);
+    expect((await store.toggleLayerVisibility(layer.id, false))?.visible).toBe(false);
+    expect(await store.deleteLayer(layer.id)).toBe(true);
+    expect(await store.deleteLayer('nonexistent')).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   CustomLayer,
   GeoJsonFeatureCollection,
   GraphNode,
+  IndexStatusSnapshot,
   LogisticsPreset,
   MatrixResponse,
   MonitoringSnapshot,
@@ -16,6 +17,7 @@ import {
   OptimizeResponse,
   PoiCategory,
   PoiItem,
+  ReverseGeocodeResult,
   RouteRequest,
   RouteResponse,
   UploadedDatasetRecord,
@@ -264,18 +266,21 @@ export const api = {
     ),
 
   reverseGeocode: (lng: number, lat: number) =>
-    requestJson<{
-      result: {
-        label: string;
-        address: string;
-        district: string;
-        city: string;
-        distanceMeters: number;
-        lng: number;
-        lat: number;
-        poi: PoiItem;
-      };
-    }>(`/api/v1/reverse?lng=${lng}&lat=${lat}`),
+    requestJson<{ result: ReverseGeocodeResult }>(`/api/v1/reverse?lng=${lng}&lat=${lat}`),
+
+  getIndexStatus: () => requestJson<IndexStatusSnapshot>('/api/v1/index/status'),
+
+  rebuildOsmIndex: () =>
+    requestJson<{ started: boolean; message: string; osmPbf: IndexStatusSnapshot['osmPbf'] }>(
+      '/api/v1/index/osm-pbf/rebuild',
+      { method: 'POST' }
+    ),
+
+  triggerPostgisImport: (engine: 'osm2pgsql' | 'imposm') =>
+    requestJson<{ started: boolean; message: string; status: IndexStatusSnapshot['optionalPostgisImport'] }>(
+      '/api/v1/index/postgis-import',
+      { method: 'POST', body: JSON.stringify({ engine }) }
+    ),
 
   searchPois: (params: {
     q?: string;

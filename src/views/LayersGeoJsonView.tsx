@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Eye, EyeOff, HardDriveUpload, Map as MapIcon, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { Database, Download, Eye, EyeOff, HardDriveUpload, Map as MapIcon, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
 import { GeoMap } from '../components/GeoMap';
 import { api, UploadProgressInfo, UploadTaskHandle } from '../lib/api';
 import { CATEGORY_LABELS, formatDistanceKm } from '../lib/format';
@@ -7,12 +7,21 @@ import { MapStyleTheme } from '../lib/pmtilesStyles';
 import {
   BasemapConfig,
   CustomLayer,
+  GeoDataSource,
   GeoJsonFeatureCollection,
   GraphNode,
+  IndexStatusSnapshot,
   PoiCategory,
   PoiItem,
   UploadedDatasetRecord,
 } from '../shared/types';
+
+const POI_SOURCE_LABELS: Record<GeoDataSource, string> = {
+  'osm-pbf': 'OSM PBF',
+  'postgis-import': 'Impor',
+  seed: 'Demo',
+  coord: 'Koordinat',
+};
 
 interface LayersGeoJsonViewProps {
   networkEdges: GeoJsonFeatureCollection | null;
@@ -108,6 +117,21 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   const uploadTaskRef = useRef<UploadTaskHandle | null>(null);
   const streamInputRef = useRef<HTMLInputElement>(null);
 
+  // OSM PBF & PostGIS Index status
+  const [indexStatus, setIndexStatus] = useState<IndexStatusSnapshot | null>(null);
+  const [rebuildingIndex, setRebuildingIndex] = useState(false);
+  const [importEngine, setImportEngine] = useState<'osm2pgsql' | 'imposm'>('osm2pgsql');
+  const [triggeringImport, setTriggeringImport] = useState(false);
+
+  const loadIndexStatus = useCallback(async () => {
+    try {
+      const snap = await api.getIndexStatus();
+      setIndexStatus(snap);
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
   const loadUploads = useCallback(async () => {
     try {
       const res = await api.listUploads();
@@ -120,7 +144,17 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
 
   useEffect(() => {
     void loadUploads();
-  }, [loadUploads]);
+    void loadIndexStatus();
+  }, [loadUploads, loadIndexStatus]);
+
+  // Poll index status while PBF rebuild or optional PostGIS import is running
+  useEffect(() => {
+    if (!indexStatus?.osmPbf.building && !indexStatus?.optionalPostgisImport.running) return;
+    const timer = setInterval(() => {
+      void loadIndexStatus();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [indexStatus?.osmPbf.building, indexStatus?.optionalPostgisImport.running, loadIndexStatus]);
 
   const loadPois = useCallback(async () => {
     try {
@@ -153,10 +187,39 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
     }
   };
 
+  const handleRebuildOsmIndex = async () => {
+    setRebuildingIndex(true);
+    try {
+      const res = await api.rebuildOsmIndex();
+      onNotify(res.message);
+      await loadIndexStatus();
+      await loadPois();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membangun ulang indeks OSM PBF', 'error');
+    } finally {
+      setRebuildingIndex(false);
+    }
+  };
+
+  const handleTriggerPostgisImport = async () => {
+    setTriggeringImport(true);
+    try {
+      const res = await api.triggerPostgisImport(importEngine);
+      onNotify(res.message);
+      await loadIndexStatus();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memulai import PostGIS', 'error');
+    } finally {
+      setTriggeringImport(false);
+    }
+  };
+
   const handleDeleteLayer = async (layer: CustomLayer) => {
     try {
       await api.deleteLayer(layer.id);
       await onRefreshLayers();
+      await loadIndexStatus();
+      await loadPois();
       onNotify(`Layer "${layer.name}" dihapus`);
     } catch {
       onNotify('Gagal menghapus layer', 'error');
@@ -204,8 +267,10 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
     try {
       const { dataset } = await task.promise;
       await loadUploads();
+      await loadIndexStatus();
       if (dataset.importedLayerId) {
         await onRefreshLayers();
+        await loadPois();
         onNotify(
           `Dataset ${dataset.filename} berhasil diunggah & diimpor (${dataset.importedFeatureCount} fitur)`
         );
@@ -263,8 +328,10 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
         data: parsed,
       });
       await onRefreshLayers();
+      await loadIndexStatus();
+      await loadPois();
       setImportOpen(false);
-      onNotify(`Layer "${layerName}" berhasil diimpor`);
+      onNotify(`Layer "${layerName}" berhasil diimpor & diindeks`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Format GeoJSON tidak valid', 'error');
     } finally {
@@ -275,8 +342,99 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
   return (
     <div className="p-4 lg:p-6 space-y-5 max-w-[1600px] mx-auto">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left: Streaming Upload, Custom Layers & POI Search */}
+        {/* Left: Index Status, Streaming Upload, Custom Layers & POI Search */}
         <div className="lg:col-span-5 space-y-5">
+          {/* Indeks Data (OSM PBF & PostGIS) */}
+          <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+            <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-[#0F172A] flex items-center gap-1.5">
+                  <Database className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  Indeks Data (OSM PBF &amp; PostGIS)
+                </h2>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Data utama dari indonesia.osm.pbf · layer impor tersimpan di PostGIS
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRebuildOsmIndex()}
+                disabled={rebuildingIndex || !indexStatus?.osmPbf.available || indexStatus?.osmPbf.building}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#F1F5F9] text-[#0F172A] rounded-md hover:bg-[#E2E8F0] disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                title="Bangun ulang indeks ringan dari indonesia.osm.pbf"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${indexStatus?.osmPbf.building ? 'animate-spin' : ''}`} />
+                {indexStatus?.osmPbf.building ? 'Mengindeks...' : 'Bangun Ulang'}
+              </button>
+            </div>
+            <div className="px-4 py-3 space-y-2.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="text-[11px] text-[#64748B]">Indeks OSM PBF</div>
+                  <div className="font-mono tabular-nums text-[#0F172A] font-medium mt-0.5">
+                    {indexStatus?.osmPbf.indexed
+                      ? `${indexStatus.osmPbf.indexedCount.toLocaleString('id-ID')} titik · ${indexStatus.osmPbf.gridCells} sel`
+                      : indexStatus?.osmPbf.available
+                        ? 'Belum dibangun'
+                        : 'File belum tersedia'}
+                  </div>
+                  {indexStatus?.osmPbf.building && (
+                    <div className="text-[11px] font-mono tabular-nums text-[#0369A1]">
+                      Memproses {indexStatus.osmPbf.progressBlobs} blob...
+                    </div>
+                  )}
+                  {indexStatus?.osmPbf.lastError && (
+                    <div className="text-[11px] text-[#DC2626] mt-0.5">{indexStatus.osmPbf.lastError}</div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#64748B]">Database PostGIS</div>
+                  <div className="font-mono tabular-nums text-[#0F172A] font-medium mt-0.5">
+                    {indexStatus?.postgis.connected ? 'Terhubung' : 'Mode memori'}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                    {indexStatus?.postgis.customLayersCount ?? 0} layer · {indexStatus?.postgis.importedPoisCount ?? 0} POI impor
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] text-[#64748B] min-w-0">
+                  Import penuh opsional:{' '}
+                  <span className="font-mono text-[#0F172A]">scripts/import-osm-postgis.sh</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <select
+                    value={importEngine}
+                    onChange={(e) => setImportEngine(e.target.value as 'osm2pgsql' | 'imposm')}
+                    className="px-2 py-1 text-[11px] bg-white border border-[#E2E8F0] rounded"
+                  >
+                    <option value="osm2pgsql">osm2pgsql</option>
+                    <option value="imposm">imposm</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerPostgisImport()}
+                    disabled={triggeringImport || !indexStatus?.optionalPostgisImport.enabled || indexStatus?.optionalPostgisImport.running}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-[#0369A1] text-white rounded hover:bg-[#075985] disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                    title={
+                      indexStatus?.optionalPostgisImport.enabled
+                        ? 'Jalankan skrip import opsional ke PostGIS'
+                        : 'Set env ENABLE_OSM_POSTGIS_IMPORT=true untuk mengaktifkan'
+                    }
+                  >
+                    {indexStatus?.optionalPostgisImport.running ? 'Berjalan...' : 'Import PostGIS'}
+                  </button>
+                </div>
+              </div>
+              {indexStatus?.optionalPostgisImport.lastOutput && (
+                <pre className="text-[10px] font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded p-2 max-h-20 overflow-auto text-[#475569] whitespace-pre-wrap">
+                  {indexStatus.optionalPostgisImport.lastOutput}
+                </pre>
+              )}
+            </div>
+          </div>
+
           {/* Streaming 500 MB Dataset Upload */}
           <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
             <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
@@ -512,13 +670,13 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
             </div>
           </div>
 
-          {/* PostGIS POI Search */}
+          {/* Unified POI Search (OSM PBF + PostGIS + Seed) */}
           <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
             <div className="p-4 border-b border-[#E2E8F0] space-y-3">
               <div>
-                <h2 className="text-sm font-semibold text-[#0F172A]">Pencarian POI (PostGIS Ready)</h2>
+                <h2 className="text-sm font-semibold text-[#0F172A]">Pencarian POI (OSM PBF &amp; PostGIS)</h2>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Filter kategori, kota, atau radius ST_DWithin dari pusat Monas
+                  Gabungan indeks indonesia.osm.pbf, layer impor PostGIS, dan radius ST_DWithin
                 </p>
               </div>
               <div className="relative">
@@ -527,7 +685,7 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                   type="text"
                   value={poiQuery}
                   onChange={(e) => setPoiQuery(e.target.value)}
-                  placeholder="Cari nama gudang, mall, rumah sakit..."
+                  placeholder="Cari nama tempat, SPBU, RS, jalan..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
                 />
               </div>
@@ -544,22 +702,13 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                     </option>
                   ))}
                 </select>
-                <select
+                <input
+                  type="text"
                   value={poiCity}
                   onChange={(e) => setPoiCity(e.target.value)}
+                  placeholder="Kota / Kab..."
                   className="px-2 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-md"
-                >
-                  <option value="">Semua kota</option>
-                  <option value="Jakarta Pusat">Jakarta Pusat</option>
-                  <option value="Jakarta Selatan">Jakarta Selatan</option>
-                  <option value="Jakarta Barat">Jakarta Barat</option>
-                  <option value="Jakarta Timur">Jakarta Timur</option>
-                  <option value="Jakarta Utara">Jakarta Utara</option>
-                  <option value="Tangerang">Tangerang</option>
-                  <option value="Bekasi">Bekasi</option>
-                  <option value="Depok">Depok</option>
-                  <option value="Bogor">Bogor</option>
-                </select>
+                />
                 <select
                   value={radiusKm}
                   onChange={(e) => setRadiusKm(Number(e.target.value))}
@@ -589,6 +738,7 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                       <div className="text-xs font-medium text-[#0F172A] truncate">{poi.name}</div>
                       <div className="text-[11px] text-[#64748B] truncate">
                         {CATEGORY_LABELS[poi.category] || poi.category} · {poi.city}
+                        {poi.source && ` · ${POI_SOURCE_LABELS[poi.source]}`}
                       </div>
                     </div>
                     <span className="text-[11px] font-mono tabular-nums text-[#64748B] shrink-0">

@@ -18,12 +18,20 @@ import { MapStyleTheme } from '../lib/pmtilesStyles';
 import {
   BasemapConfig,
   CustomLayer,
+  GeoDataSource,
   GeoJsonFeatureCollection,
   GraphNode,
   PoiItem,
   RouteResponse,
   VehicleProfile,
 } from '../shared/types';
+
+const SOURCE_LABELS: Record<GeoDataSource, string> = {
+  'osm-pbf': 'OSM PBF',
+  'postgis-import': 'PostGIS Import',
+  seed: 'Jabodetabek Demo',
+  coord: 'Koordinat',
+};
 
 interface WaypointEntry {
   id: string;
@@ -46,6 +54,7 @@ interface RoutingViewProps {
   mapStyleTheme?: MapStyleTheme;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
   onRouteExportReady?: (fn: (() => void) | null) => void;
+  onOpenLayersView?: () => void;
 }
 
 const DEFAULT_WAYPOINTS: WaypointEntry[] = [
@@ -67,13 +76,21 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
   mapStyleTheme,
   onNotify,
   onRouteExportReady,
+  onOpenLayersView,
 }) => {
   const [waypoints, setWaypoints] = useState<WaypointEntry[]>(DEFAULT_WAYPOINTS);
   const [profile, setProfile] = useState<VehicleProfile>('car');
   const [avoidTolls, setAvoidTolls] = useState(false);
   const [route, setRoute] = useState<RouteResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [reverseInfo, setReverseInfo] = useState<{ label: string; address: string; lng: number; lat: number } | null>(null);
+  const [reverseInfo, setReverseInfo] = useState<{
+    label: string;
+    address: string;
+    lng: number;
+    lat: number;
+    source: GeoDataSource;
+    distanceMeters: number;
+  } | null>(null);
   const [focusCoord, setFocusCoord] = useState<{ lng: number; lat: number; zoom?: number } | null>(null);
 
   const computeRoute = useCallback(
@@ -147,6 +164,8 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
         address: `${result.district}, ${result.city}`,
         lng,
         lat,
+        source: result.source,
+        distanceMeters: result.distanceMeters,
       });
     } catch {
       setReverseInfo({
@@ -154,6 +173,8 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
         address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
         lng,
         lat,
+        source: 'coord',
+        distanceMeters: 0,
       });
     }
   };
@@ -402,17 +423,29 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
           <div className="absolute bottom-4 left-4 right-4 sm:right-auto sm:w-80 bg-white border border-[#E2E8F0] rounded-lg shadow-md p-3.5">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] text-[#64748B]">Reverse Geocode · Klik Peta</div>
+                <div className="text-[11px] text-[#64748B]">
+                  Reverse Geocode · {SOURCE_LABELS[reverseInfo.source]}
+                </div>
                 <div className="text-sm font-semibold text-[#0F172A] truncate mt-0.5">{reverseInfo.label}</div>
-                <div className="text-xs text-[#475569] truncate">{reverseInfo.address}</div>
+                <div className="text-xs text-[#475569] leading-snug">{reverseInfo.address}</div>
                 <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-1">
                   {reverseInfo.lat.toFixed(5)}, {reverseInfo.lng.toFixed(5)}
+                  {reverseInfo.source !== 'coord' && ` · ${formatDistanceKm(reverseInfo.distanceMeters)}`}
                 </div>
+                {reverseInfo.source === 'coord' && onOpenLayersView && (
+                  <button
+                    type="button"
+                    onClick={onOpenLayersView}
+                    className="mt-1.5 text-[11px] font-medium text-[#0369A1] hover:underline"
+                  >
+                    Kelola indeks OSM PBF &amp; PostGIS →
+                  </button>
+                )}
               </div>
               <button
                 type="button"
                 onClick={() => setReverseInfo(null)}
-                className="text-xs text-[#64748B] hover:text-[#0F172A] px-1"
+                className="text-xs text-[#64748B] hover:text-[#0F172A] px-1 shrink-0"
               >
                 Tutup
               </button>

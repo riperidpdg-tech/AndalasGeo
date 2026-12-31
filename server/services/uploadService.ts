@@ -4,6 +4,7 @@ import path from 'node:path';
 import Busboy from 'busboy';
 import { Request } from 'express';
 import { GeoJsonFeatureCollection, UploadedDatasetRecord } from '../../src/shared/types.js';
+import { osmPbfIndex } from './osmPbfIndex.js';
 import { spatialStore } from './spatialStore.js';
 
 const PMTILES_MAGIC = Buffer.from('PMTiles', 'ascii');
@@ -112,12 +113,16 @@ export function listUploadedDatasets(searchDirs: string[]): UploadedDatasetRecor
       try {
         const stat = fs.statSync(fullPath);
         if (!stat.isFile()) continue;
+        const meta = spatialStore.getUploadedDatasetMeta(entry);
         seen.set(entry, {
           filename: entry,
           type: classified.type,
           sizeBytes: stat.size,
           uploadedAt: stat.mtime.toISOString(),
           tileUrl: classified.type === 'pmtiles' ? `/tiles/${encodeURIComponent(entry)}` : undefined,
+          importedLayerId: meta?.importedLayerId,
+          importedFeatureCount: meta?.importedFeatureCount,
+          indexedStatus: meta?.indexedStatus,
         });
       } catch {
         // Skip unreadable file
@@ -297,7 +302,7 @@ export async function handleStreamingDatasetUpload(
         return;
       }
 
-      const finishWrite = () => {
+      const finishWrite = async () => {
         if (settled || !classified || !tempFilePath || !finalFilePath) return;
 
         try {
@@ -310,6 +315,7 @@ export async function handleStreamingDatasetUpload(
 
           let importedLayerId: string | undefined;
           let importedFeatureCount: number | undefined;
+          let indexedStatus = classified.type === 'pmtiles' ? 'disk-pmtiles' : 'disk-ready';
 
           if (classified.type === 'geojson' && bytesWritten <= MAX_GEOJSON_AUTO_IMPORT_BYTES) {
             const rawText = fs.readFileSync(tempFilePath, 'utf-8');
@@ -329,7 +335,7 @@ export async function handleStreamingDatasetUpload(
 
             // Cap auto-imported preview layer features at 5000 for responsive rendering
             const trimmedFeatures = fc.features.slice(0, 5000);
-            const layer = spatialStore.importLayer({
+            const layer = await spatialStore.importLayer({
               name:
                 layerNameOverride ||
                 classified.sanitized.replace(/\.(geo)?json$/i, '').replace(/[-_]+/g, ' '),
@@ -343,14 +349,21 @@ export async function handleStreamingDatasetUpload(
             });
             importedLayerId = layer.id;
             importedFeatureCount = layer.featureCount;
+            indexedStatus = spatialStore.getDriver() === 'postgis' ? 'postgis-imported' : 'memory-imported';
           }
 
           // Atomic rename to final destination
           fs.renameSync(tempFilePath, finalFilePath);
           const stat = fs.statSync(finalFilePath);
-          settled = true;
 
-          resolve({
+          if (classified.type === 'osm-pbf') {
+            indexedStatus = 'indexing-queued';
+            setTimeout(() => {
+              void osmPbfIndex.rebuildIndex(finalFilePath!).catch(() => {});
+            }, 50);
+          }
+
+          const record: UploadedDatasetRecord = {
             filename: classified.sanitized,
             type: classified.type,
             sizeBytes: stat.size,
@@ -361,7 +374,16 @@ export async function handleStreamingDatasetUpload(
                 : undefined,
             importedLayerId,
             importedFeatureCount,
+            indexedStatus,
+          };
+
+          await spatialStore.recordUploadedDataset({
+            ...record,
+            storagePath: finalFilePath,
           });
+
+          settled = true;
+          resolve(record);
         } catch (err) {
           fail(
             500,
