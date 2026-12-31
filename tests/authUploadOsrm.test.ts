@@ -2,7 +2,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app.js';
 import { AuthService, authService } from '../server/services/authService.js';
-import { fetchOsrmRoute } from '../server/services/osrmService.js';
+import { fetchOsrmRoute, isFerryStep } from '../server/services/osrmService.js';
 import { SpatialStore } from '../server/services/spatialStore.js';
 import { classifyDatasetFilename } from '../server/services/uploadService.js';
 
@@ -286,6 +286,213 @@ describe('osrmService unit tests', () => {
     // HTTP failure without avoidTolls throws
     mockFetch.mockResolvedValueOnce({ ok: false, status: 503 });
     await expect(fetchOsrmRoute(waypoints, 'car', false)).rejects.toThrow('OSRM HTTP 503');
+  });
+
+  it('detects inter-island ferry steps, emits Indonesian boarding/disembarking instructions, and keeps ferry duration unscaled', async () => {
+    expect(isFerryStep({ name: 'Jl. Pelabuhan Merak', mode: 'driving', distance: 500, duration: 60 })).toBe(false);
+    expect(isFerryStep({ name: '', mode: 'driving', distance: 500, duration: 60 })).toBe(false);
+    expect(isFerryStep({ name: 'Merak - Bakauheni', distance: 28000, duration: 5400 })).toBe(true);
+    expect(isFerryStep({ name: 'Lintasan Selat', classes: ['ferry'], distance: 5000, duration: 900 })).toBe(true);
+    expect(isFerryStep({ name: 'Kapal ASDP', mode: 'ship', distance: 5000, duration: 900 })).toBe(true);
+    expect(isFerryStep({ name: '', mode: 'ferry', distance: 28000, duration: 5400 })).toBe(true);
+
+    const ferryResponse = {
+      code: 'Ok',
+      waypoints: [
+        { name: 'Pelabuhan Merak', location: [105.999, -5.931], distance: 10 },
+        { name: 'Pelabuhan Bakauheni', location: [105.753, -5.871], distance: 12 },
+      ],
+      routes: [
+        {
+          distance: 32000,
+          duration: 6000, // 600s driving + 5400s ferry
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [105.999, -5.931],
+              [105.875, -5.901],
+              [105.753, -5.871],
+            ],
+          },
+          legs: [
+            {
+              distance: 32000,
+              duration: 6000,
+              steps: [
+                {
+                  name: 'Jl. Pelabuhan Merak',
+                  mode: 'driving',
+                  distance: 1500,
+                  duration: 300,
+                  maneuver: { type: 'depart', location: [106.01, -5.935] },
+                },
+                {
+                  name: 'Merak - Bakauheni',
+                  mode: 'ferry',
+                  distance: 15000,
+                  duration: 3000,
+                  maneuver: { type: 'turn', modifier: 'straight', location: [105.999, -5.931] },
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                      [105.999, -5.931],
+                      [105.875, -5.901],
+                    ],
+                  },
+                },
+                {
+                  name: '',
+                  classes: ['ferry'],
+                  distance: 13000,
+                  duration: 2400,
+                  maneuver: { type: 'notification', location: [105.875, -5.901] },
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                      [105.875, -5.901],
+                      [105.753, -5.871],
+                    ],
+                  },
+                },
+                {
+                  name: 'Jl. Lintas Sumatera',
+                  mode: 'driving',
+                  distance: 2500,
+                  duration: 300,
+                  maneuver: { type: 'turn', modifier: 'straight', location: [105.753, -5.871] },
+                },
+                {
+                  name: 'Pelabuhan Bakauheni',
+                  mode: 'driving',
+                  distance: 0,
+                  duration: 0,
+                  maneuver: { type: 'arrive', location: [105.75, -5.87] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ferryResponse,
+    }) as unknown as typeof fetch;
+
+    const wps = [
+      { lng: 105.999, lat: -5.931 },
+      { lng: 105.753, lat: -5.871 },
+    ];
+
+    const carRoute = await fetchOsrmRoute(wps, 'car', false);
+    expect(carRoute.ferrySegments).toBe(1);
+    expect(carRoute.ferryGeometries).toHaveLength(1);
+    expect(carRoute.ferryGeometries?.[0]).toHaveLength(3);
+    expect(carRoute.steps[0].roadClass).toBe('kolektor'); // Jl. Pelabuhan Merak is a land road
+    expect(carRoute.steps[1].roadClass).toBe('feri');
+    expect(carRoute.steps[1].mode).toBe('ferry');
+    expect(carRoute.steps[1].instruction).toBe('Naik feri penyeberangan Merak - Bakauheni');
+    expect(carRoute.steps[2].roadClass).toBe('feri');
+    expect(carRoute.steps[2].roadName).toBe('Lintasan Feri Penyeberangan');
+    expect(carRoute.steps[2].instruction).toBe('Lanjutkan penyeberangan feri');
+    expect(carRoute.steps[3].instruction).toBe('Turun dari feri, lanjutkan perjalanan ke Jl. Lintas Sumatera');
+    expect(carRoute.steps[4].instruction).toContain('Tiba di tujuan');
+
+    // Motorcycle does NOT speed up the ferry crossing duration
+    const motoRoute = await fetchOsrmRoute(wps, 'motorcycle', false);
+    expect(motoRoute.steps[1].durationSeconds).toBe(3000);
+    expect(motoRoute.steps[2].durationSeconds).toBe(2400);
+    expect(motoRoute.durationSeconds).toBe(Math.round(600 * 0.88 + 5400));
+
+    // Unnamed ferry step with arrive & direct disembark into arrive
+    const directArriveFerry = {
+      code: 'Ok',
+      waypoints: [
+        { name: 'Dermaga A', location: [114.4, -8.14] },
+        { name: 'Dermaga B', location: [114.44, -8.16] },
+      ],
+      routes: [
+        {
+          distance: 5000,
+          duration: 1800,
+          geometry: { type: 'LineString', coordinates: [[114.4, -8.14], [114.44, -8.16]] },
+          legs: [
+            {
+              distance: 5000,
+              duration: 1800,
+              steps: [
+                {
+                  name: 'Ketapang - Gilimanuk',
+                  mode: 'ferry',
+                  distance: 5000,
+                  duration: 1800,
+                  maneuver: { type: 'depart', location: [114.4, -8.14] },
+                },
+                {
+                  name: 'Dermaga Gilimanuk',
+                  mode: 'driving',
+                  distance: 0,
+                  duration: 0,
+                  maneuver: { type: 'arrive', location: [114.44, -8.16] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => directArriveFerry,
+    }) as unknown as typeof fetch;
+
+    const shortFerry = await fetchOsrmRoute(
+      [{ lng: 114.4, lat: -8.14 }, { lng: 114.44, lat: -8.16 }],
+      'car',
+      false
+    );
+    expect(shortFerry.ferrySegments).toBe(1);
+    expect(shortFerry.ferryGeometries?.[0]).toEqual([[114.4, -8.14], [114.44, -8.16]]);
+    expect(shortFerry.steps[0].instruction).toBe('Naik feri penyeberangan Ketapang - Gilimanuk');
+    expect(shortFerry.steps[1].instruction).toBe('Turun dari feri dan tiba di tujuan melalui Dermaga Gilimanuk');
+
+    // Arrive directly while still on ferry
+    const arriveOnFerry = {
+      code: 'Ok',
+      routes: [
+        {
+          distance: 5000,
+          duration: 1800,
+          geometry: { type: 'LineString', coordinates: [[114.4, -8.14], [114.44, -8.16]] },
+          legs: [
+            {
+              distance: 5000,
+              duration: 1800,
+              steps: [
+                {
+                  name: '',
+                  mode: 'ferry',
+                  distance: 5000,
+                  duration: 1800,
+                  maneuver: { type: 'arrive', location: [114.44, -8.16] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => arriveOnFerry,
+    }) as unknown as typeof fetch;
+    const endOnFerry = await fetchOsrmRoute(
+      [{ lng: 114.4, lat: -8.14 }, { lng: 114.44, lat: -8.16 }],
+      'car',
+      false
+    );
+    expect(endOnFerry.steps[0].instruction).toBe('Naik feri penyeberangan menuju tujuan');
   });
 });
 

@@ -13,15 +13,21 @@ interface OsrmManeuver {
   modifier?: string;
   bearing_after?: number;
   location?: [number, number];
+  classes?: string[];
 }
 
 interface OsrmStep {
   name?: string;
   ref?: string;
+  mode?: string;
   distance: number;
   duration: number;
   maneuver?: OsrmManeuver;
   classes?: string[];
+  geometry?: {
+    type?: string;
+    coordinates?: [number, number][];
+  };
 }
 
 interface OsrmLeg {
@@ -53,6 +59,35 @@ interface OsrmResponse {
   waypoints?: OsrmWaypoint[];
 }
 
+const FERRY_CROSSING_NAME_RE =
+  /\b(lintasan penyeberangan|penyeberangan feri|penyeberangan fery|jalur feri|rute feri|ferry crossing|ro-?ro crossing)\b/i;
+
+const KNOWN_PORT_PAIR_RE =
+  /\b(merak\s*[-–/]\s*bakauheni|bakauheni\s*[-–/]\s*merak|ketapang\s*[-–/]\s*gilimanuk|gilimanuk\s*[-–/]\s*ketapang|padangbai\s*[-–/]\s*lembar|lembar\s*[-–/]\s*padangbai|kayangan\s*[-–/]\s*poto\s*tano|poto\s*tano\s*[-–/]\s*kayangan|tanjung\s*api-?api\s*[-–/]\s*muntok|muntok\s*[-–/]\s*tanjung\s*api-?api|bajoe\s*[-–/]\s*kolaka|kolaka\s*[-–/]\s*bajoe|penajam\s*[-–/]\s*balikpapan|balikpapan\s*[-–/]\s*penajam|kariangau\s*[-–/]\s*penajam|sape\s*[-–/]\s*labuan\s*bajo|labuan\s*bajo\s*[-–/]\s*sape)\b/i;
+
+export function isFerryStep(step: OsrmStep): boolean {
+  const mode = step.mode?.trim().toLowerCase();
+  if (mode === 'ferry') {
+    return true;
+  }
+  const stepClasses = (step.classes || []).map((c) => c.toLowerCase());
+  const maneuverClasses = (step.maneuver?.classes || []).map((c) => c.toLowerCase());
+  if (stepClasses.includes('ferry') || maneuverClasses.includes('ferry')) {
+    return true;
+  }
+  const label = `${step.name || ''} ${step.ref || ''}`.trim();
+  if (!label) {
+    return false;
+  }
+  if (FERRY_CROSSING_NAME_RE.test(label) || KNOWN_PORT_PAIR_RE.test(label)) {
+    return true;
+  }
+  if (mode && mode !== 'driving' && /\b(feri|fery|ferry|penyeberangan|kapal|asdp|ro-?ro)\b/i.test(label)) {
+    return true;
+  }
+  return false;
+}
+
 function formatIndonesianModifier(mod?: string): string {
   switch (mod) {
     case 'left':
@@ -75,10 +110,44 @@ function formatIndonesianModifier(mod?: string): string {
   }
 }
 
-function formatIndonesianStep(step: OsrmStep, isFirst: boolean): string {
+function formatIndonesianStep(
+  step: OsrmStep,
+  isFirst: boolean,
+  isFerry: boolean,
+  prevIsFerry: boolean
+): string {
   const m = step.maneuver;
-  const roadLabel = step.name?.trim() || step.ref?.trim() || 'jalan ini';
+  const rawName = step.name?.trim() || step.ref?.trim() || '';
+  const roadLabel = rawName || (isFerry ? 'lintasan feri' : 'jalan ini');
   const type = m?.type || '';
+
+  if (isFerry) {
+    if (!prevIsFerry) {
+      if (type === 'arrive') {
+        return rawName
+          ? `Naik feri penyeberangan ${rawName} menuju tujuan`
+          : 'Naik feri penyeberangan menuju tujuan';
+      }
+      return rawName
+        ? `Naik feri penyeberangan ${rawName}`
+        : 'Naik feri penyeberangan';
+    }
+    if (type === 'arrive') {
+      return rawName
+        ? `Selesaikan penyeberangan feri ${rawName} dan tiba di tujuan`
+        : 'Selesaikan penyeberangan feri dan tiba di tujuan';
+    }
+    return rawName
+      ? `Lanjutkan penyeberangan feri melalui ${rawName}`
+      : 'Lanjutkan penyeberangan feri';
+  }
+
+  if (prevIsFerry) {
+    if (type === 'arrive') {
+      return `Turun dari feri dan tiba di tujuan melalui ${roadLabel}`;
+    }
+    return `Turun dari feri, lanjutkan perjalanan ke ${roadLabel}`;
+  }
 
   if (type === 'depart' || isFirst) {
     return `Mulai perjalanan melalui ${roadLabel}`;
@@ -99,7 +168,10 @@ function formatIndonesianStep(step: OsrmStep, isFirst: boolean): string {
   return `${action} ke ${roadLabel}`;
 }
 
-function inferRoadClass(step: OsrmStep): RoadClass {
+function inferRoadClass(step: OsrmStep, isFerry: boolean): RoadClass {
+  if (isFerry) {
+    return 'feri';
+  }
   const classes = step.classes || [];
   const name = `${step.name || ''} ${step.ref || ''}`.toLowerCase();
   if (classes.includes('motorway') || classes.includes('toll') || /\btol\b/.test(name)) {
@@ -180,28 +252,66 @@ export async function fetchOsrmRoute(
 
   const { durationMultiplier } = getProfileFactor(profile);
   const steps: RouteStep[] = [];
+  const ferryGeometries: Array<[number, number][]> = [];
   let tollSegments = 0;
+  let ferrySegments = 0;
+  let ferryRawDuration = 0;
+  let prevIsFerry = false;
 
   for (const leg of route.legs || []) {
-    for (const s of leg.steps || []) {
-      const roadClass = inferRoadClass(s);
+    const legSteps = leg.steps || [];
+    for (let i = 0; i < legSteps.length; i++) {
+      const s = legSteps[i];
+      const ferry = isFerryStep(s);
+      const roadClass = inferRoadClass(s, ferry);
       if (roadClass === 'tol') {
         tollSegments += 1;
       }
+      if (ferry) {
+        ferryRawDuration += s.duration || 0;
+        if (!prevIsFerry) {
+          ferrySegments += 1;
+        }
+        const coords = s.geometry?.coordinates;
+        if (Array.isArray(coords) && coords.length >= 2) {
+          if (prevIsFerry && ferryGeometries.length > 0) {
+            ferryGeometries[ferryGeometries.length - 1].push(...coords.slice(1));
+          } else {
+            ferryGeometries.push([...coords]);
+          }
+        } else {
+          const start = s.maneuver?.location;
+          const end = legSteps[i + 1]?.maneuver?.location;
+          if (start && end && (start[0] !== end[0] || start[1] !== end[1])) {
+            if (prevIsFerry && ferryGeometries.length > 0) {
+              ferryGeometries[ferryGeometries.length - 1].push(end);
+            } else {
+              ferryGeometries.push([start, end]);
+            }
+          }
+        }
+      }
+
       steps.push({
-        instruction: formatIndonesianStep(s, steps.length === 0),
-        roadName: s.name?.trim() || s.ref?.trim() || 'Jalan Lokal',
+        instruction: formatIndonesianStep(s, steps.length === 0, ferry, prevIsFerry),
+        roadName:
+          s.name?.trim() ||
+          s.ref?.trim() ||
+          (ferry ? 'Lintasan Feri Penyeberangan' : 'Jalan Lokal'),
         roadClass,
+        mode: ferry ? 'ferry' : 'driving',
         distanceMeters: Math.round(s.distance || 0),
-        durationSeconds: Math.round((s.duration || 0) * durationMultiplier),
+        durationSeconds: Math.round((s.duration || 0) * (ferry ? 1.0 : durationMultiplier)),
         bearing: Math.round(s.maneuver?.bearing_after ?? 0),
         location: s.maneuver?.location || [waypoints[0].lng, waypoints[0].lat],
       });
+      prevIsFerry = ferry;
     }
   }
 
   const roundedDist = Math.round(route.distance);
-  const roundedDur = Math.round(route.duration * durationMultiplier);
+  const drivingRawDur = Math.max(0, route.duration - ferryRawDuration);
+  const roundedDur = Math.round(drivingRawDur * durationMultiplier + ferryRawDuration);
 
   return {
     id: `rt_${crypto.randomBytes(4).toString('hex')}`,
@@ -210,6 +320,8 @@ export async function fetchOsrmRoute(
     durationSeconds: roundedDur,
     estimatedCostIdr: computeRouteCostIdr(roundedDist, tollSegments, profile),
     tollSegments,
+    ferrySegments,
+    ...(ferryGeometries.length > 0 ? { ferryGeometries } : {}),
     geometry: route.geometry,
     steps,
     snappedWaypoints: waypoints.map((wp, idx) => {

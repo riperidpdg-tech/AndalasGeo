@@ -32,6 +32,7 @@ interface GeoMapProps {
   networkEdges?: GeoJsonFeatureCollection | null;
   networkNodes?: GraphNode[];
   routeCoordinates?: [number, number][];
+  ferryGeometries?: Array<[number, number][]>;
   fleetRoutes?: VehicleRouteResult[];
   customLayers?: CustomLayer[];
   pois?: PoiItem[];
@@ -389,6 +390,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
   networkEdges,
   networkNodes,
   routeCoordinates,
+  ferryGeometries,
   fleetRoutes,
   customLayers,
   pois,
@@ -428,6 +430,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     networkEdges,
     networkNodes,
     routeCoordinates,
+    ferryGeometries,
     fleetRoutes,
     customLayers,
     pois,
@@ -437,6 +440,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
     networkEdges,
     networkNodes,
     routeCoordinates,
+    ferryGeometries,
     fleetRoutes,
     customLayers,
     pois,
@@ -449,6 +453,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
       networkEdges: edges,
       networkNodes: nodes,
       routeCoordinates: routeCoords,
+      ferryGeometries: ferryGeoms,
       fleetRoutes: fleets,
       customLayers: layers,
       pois: poiList,
@@ -641,6 +646,42 @@ export const GeoMap: React.FC<GeoMapProps> = ({
         source: 'active-route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#0F766E', 'line-width': 4.5, 'line-opacity': 1 },
+      });
+    }
+
+    // 5b. Dashed sky-blue ferry crossing segments overlaid on active route
+    const ferryData: GeoJsonFeatureCollection = {
+      type: 'FeatureCollection',
+      features: (ferryGeoms ?? [])
+        .filter((coords) => coords.length >= 2)
+        .map((coords) => ({
+          type: 'Feature',
+          properties: { mode: 'ferry' },
+          geometry: { type: 'LineString', coordinates: coords },
+        })),
+    };
+    if (map.getSource('active-route-ferry')) {
+      (map.getSource('active-route-ferry') as maplibregl.GeoJSONSource).setData(ferryData as never);
+    } else {
+      map.addSource('active-route-ferry', { type: 'geojson', data: ferryData as never });
+      map.addLayer({
+        id: 'active-route-ferry-casing',
+        type: 'line',
+        source: 'active-route-ferry',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#FFFFFF', 'line-width': 8, 'line-opacity': 0.96 },
+      });
+      map.addLayer({
+        id: 'active-route-ferry-line',
+        type: 'line',
+        source: 'active-route-ferry',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#0369A1',
+          'line-width': 4.5,
+          'line-dasharray': [2, 2],
+          'line-opacity': 1,
+        },
       });
     }
 
@@ -1009,7 +1050,7 @@ export const GeoMap: React.FC<GeoMapProps> = ({
       map.once('style.load', () => syncAllDataLayers(map));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [networkEdges, networkNodes, routeCoordinates, fleetRoutes, customLayers, pois, showPois, basemapConfig?.mode, localPmtilesFile, showSeedLayers]);
+  }, [networkEdges, networkNodes, routeCoordinates, ferryGeometries, fleetRoutes, customLayers, pois, showPois, basemapConfig?.mode, localPmtilesFile, showSeedLayers]);
 
   // Sync HTML markers cleanly
   useEffect(() => {

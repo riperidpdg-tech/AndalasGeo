@@ -1,6 +1,6 @@
 export type VehicleProfile = 'car' | 'motorcycle' | 'truck';
 
-export type RoadClass = 'tol' | 'arteri' | 'kolektor' | 'lokal';
+export type RoadClass = 'tol' | 'arteri' | 'kolektor' | 'lokal' | 'feri';
 
 export type PoiCategory =
   | 'gudang'
@@ -45,6 +45,7 @@ export interface RouteStep {
   instruction: string;
   roadName: string;
   roadClass: RoadClass;
+  mode?: 'driving' | 'ferry';
   distanceMeters: number;
   durationSeconds: number;
   bearing: number;
@@ -65,6 +66,8 @@ export interface RouteResponse {
   durationSeconds: number;
   estimatedCostIdr: number;
   tollSegments: number;
+  ferrySegments?: number;
+  ferryGeometries?: Array<[number, number][]>;
   geometry: {
     type: 'LineString';
     coordinates: [number, number][];

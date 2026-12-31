@@ -106,6 +106,7 @@ function makeEdge(
     arteri: [34, 42, 26],
     kolektor: [26, 35, 20],
     lokal: [20, 28, 16],
+    feri: [24, 24, 24],
   };
   const [car, moto, truck] = baseSpeeds[roadClass];
 

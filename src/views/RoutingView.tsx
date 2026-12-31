@@ -9,6 +9,7 @@ import {
   Plus,
   Trash2,
   RotateCcw,
+  Ship,
 } from 'lucide-react';
 import { AutocompleteInput } from '../components/AutocompleteInput';
 import { GeoMap, MapMarkerItem } from '../components/GeoMap';
@@ -137,6 +138,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
             durationSeconds: route.durationSeconds,
             estimatedCostIdr: route.estimatedCostIdr,
             tollSegments: route.tollSegments,
+            ferrySegments: route.ferrySegments ?? 0,
           },
           geometry: route.geometry,
         },
@@ -354,7 +356,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
               </div>
               <div className="flex items-center justify-between text-[11px] text-[#64748B] font-mono tabular-nums">
                 <span>
-                  {route.engine === 'osrm-road-graph' ? 'Jalan OSM (OSRM)' : 'Graf Demo Jabodetabek'} · {route.tollSegments} tol · {route.cacheHit ? 'HIT' : 'Baru'} · {route.computeTimeMs} ms
+                  {route.engine === 'osrm-road-graph' ? 'Jalan OSM (OSRM)' : 'Graf Demo Jabodetabek'} · {route.tollSegments} tol{(route.ferrySegments ?? 0) > 0 ? ` · ${route.ferrySegments} feri` : ''} · {route.cacheHit ? 'HIT' : 'Baru'} · {route.computeTimeMs} ms
                 </span>
                 <button
                   type="button"
@@ -376,25 +378,36 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
           <div className="px-4 py-2 text-[11px] font-semibold text-[#64748B] bg-white sticky top-0 border-b border-[#F1F5F9]">
             Instruksi Belokan ({route?.steps.length ?? 0} langkah)
           </div>
-          {route?.steps.map((step, i) => (
-            <button
-              key={`${step.roadName}-${i}`}
-              type="button"
-              onClick={() => setFocusCoord({ lng: step.location[0], lat: step.location[1], zoom: 13 })}
-              className="w-full text-left px-4 py-2.5 hover:bg-[#F8FAFC] flex items-start gap-2.5 transition-colors"
-            >
-              <Navigation
-                className="w-3.5 h-3.5 text-[#0F766E] mt-0.5 shrink-0"
-                style={{ transform: `rotate(${step.bearing}deg)` }}
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-[#0F172A] leading-snug">{step.instruction}</div>
-                <div className="text-[11px] text-[#64748B] font-mono tabular-nums mt-0.5">
-                  {formatDistanceKm(step.distanceMeters)} · {formatDuration(step.durationSeconds)} · {step.roadClass}
+          {route?.steps.map((step, i) => {
+            const isFerry = step.roadClass === 'feri' || step.mode === 'ferry';
+            return (
+              <button
+                key={`${step.roadName}-${i}`}
+                type="button"
+                onClick={() => setFocusCoord({ lng: step.location[0], lat: step.location[1], zoom: isFerry ? 11.5 : 13 })}
+                className={`w-full text-left px-4 py-2.5 flex items-start gap-2.5 transition-colors ${
+                  isFerry ? 'bg-[#F0F9FF] hover:bg-[#E0F2FE]' : 'hover:bg-[#F8FAFC]'
+                }`}
+              >
+                {isFerry ? (
+                  <Ship className="w-3.5 h-3.5 text-[#0369A1] mt-0.5 shrink-0" />
+                ) : (
+                  <Navigation
+                    className="w-3.5 h-3.5 text-[#0F766E] mt-0.5 shrink-0"
+                    style={{ transform: `rotate(${step.bearing}deg)` }}
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className={`text-xs font-medium leading-snug ${isFerry ? 'text-[#0C4A6E]' : 'text-[#0F172A]'}`}>
+                    {step.instruction}
+                  </div>
+                  <div className={`text-[11px] font-mono tabular-nums mt-0.5 ${isFerry ? 'text-[#0369A1]' : 'text-[#64748B]'}`}>
+                    {formatDistanceKm(step.distanceMeters)} · {formatDuration(step.durationSeconds)} · {isFerry ? 'penyeberangan feri' : step.roadClass}
+                  </div>
                 </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -404,6 +417,7 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
           networkEdges={networkEdges}
           networkNodes={networkNodes}
           routeCoordinates={route?.geometry.coordinates}
+          ferryGeometries={route?.ferryGeometries}
           customLayers={customLayers}
           markers={markers}
           basemapConfig={basemapConfig}
@@ -488,6 +502,12 @@ export const RoutingView: React.FC<RoutingViewProps> = ({
               <span className="w-3 h-0.5 bg-[#0F766E] inline-block" />
               Rute Aktif
             </span>
+            {(route?.ferrySegments ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[#0369A1]">
+                <span className="w-3.5 border-t-2 border-dashed border-[#0369A1] inline-block" />
+                Penyeberangan Feri
+              </span>
+            )}
             {basemapConfig.mode !== 'pmtiles' && !localPmtilesFile && (
               <>
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
