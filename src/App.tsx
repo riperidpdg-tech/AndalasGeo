@@ -4,14 +4,17 @@ import {
   BarChart3,
   BookOpen,
   Download,
+  KeyRound,
   Layers,
+  Loader2,
+  LogOut,
   Menu,
   Navigation,
   Route,
   Settings2,
   X,
 } from 'lucide-react';
-import { api } from './lib/api';
+import { api, setAuthToken, setUnauthorizedHandler } from './lib/api';
 import {
   clearSavedPmtilesHandle,
   getSavedPmtilesHandle,
@@ -22,6 +25,8 @@ import {
 } from './lib/pmtilesStorage';
 import { MapStyleTheme } from './lib/pmtilesStyles';
 import {
+  AuthSessionResponse,
+  AuthStatus,
   BasemapConfig,
   CustomLayer,
   GeoJsonFeatureCollection,
@@ -30,23 +35,30 @@ import {
 } from './shared/types';
 import { AnalyticsView } from './views/AnalyticsView';
 import { ApiDocsView } from './views/ApiDocsView';
+import { ApiKeysView } from './views/ApiKeysView';
 import { LayersGeoJsonView } from './views/LayersGeoJsonView';
+import { LoginView } from './views/LoginView';
 import { MatrixOptimizeView } from './views/MatrixOptimizeView';
 import { MonitoringView } from './views/MonitoringView';
 import { RoutingView } from './views/RoutingView';
 
-type ViewId = 'routing' | 'matrix' | 'layers' | 'analytics' | 'monitoring' | 'docs';
+type ViewId = 'routing' | 'matrix' | 'layers' | 'keys' | 'analytics' | 'monitoring' | 'docs';
 
 const NAV_ITEMS: Array<{ id: ViewId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'routing', label: 'Peta & Routing', icon: Navigation },
   { id: 'matrix', label: 'Matrix & Optimasi', icon: Route },
   { id: 'layers', label: 'Layer & GeoJSON', icon: Layers },
+  { id: 'keys', label: 'API Keys', icon: KeyRound },
   { id: 'analytics', label: 'Analitik', icon: BarChart3 },
   { id: 'monitoring', label: 'Monitoring', icon: Activity },
   { id: 'docs', label: 'API & SDK', icon: BookOpen },
 ];
 
 export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
   const [activeView, setActiveView] = useState<ViewId>('routing');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -115,7 +127,71 @@ export default function App() {
     }
   }, []);
 
+  // Check initial auth status before rendering workspace (prevents dashboard flash)
+  const checkAuthStatus = useCallback(async () => {
+    setAuthChecking(true);
+    try {
+      const status = await api.getAuthStatus();
+      setAuthStatus(status);
+    } catch {
+      setAuthError('Gagal terhubung ke layanan autentikasi server.');
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthToken(null);
+      setAuthError('Sesi Anda telah berakhir. Silakan login kembali.');
+      setAuthStatus((prev) =>
+        prev ? { ...prev, authenticated: false, user: null } : prev
+      );
+    });
+    void checkAuthStatus();
+    return () => setUnauthorizedHandler(null);
+  }, [checkAuthStatus]);
+
+  const handleAuthenticated = useCallback(
+    (session: AuthSessionResponse) => {
+      setAuthToken(session.token);
+      setAuthError(null);
+      setAuthStatus((prev) => ({
+        setupRequired: false,
+        authenticated: true,
+        user: session.user,
+        driver: prev?.driver || 'memory',
+        sessionTtlHours: prev?.sessionTtlHours || 12,
+        maxUploadMb: prev?.maxUploadMb || 500,
+        envConfigured: prev?.envConfigured || false,
+      }));
+      notify(`Selamat datang, ${session.user.email}`);
+    },
+    [notify]
+  );
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local session regardless
+    }
+    setAuthToken(null);
+    setNetworkEdges(null);
+    setNetworkNodes([]);
+    setCustomLayers([]);
+    setPresets([]);
+    setAuthError(null);
+    setActiveView('routing');
+    setAuthStatus((prev) =>
+      prev ? { ...prev, authenticated: false, user: null } : prev
+    );
+  }, []);
+
+  // Load workspace data only after authentication succeeds
+  useEffect(() => {
+    if (!authStatus?.authenticated) return;
+
     Promise.all([api.getNetwork(), api.getLayers(), api.getBasemapConfig()])
       .then(([net, layers, bm]) => {
         setNetworkEdges(net.edges);
@@ -174,7 +250,7 @@ export default function App() {
         setRememberedPmtiles(saved);
       }
     });
-  }, [notify]);
+  }, [authStatus?.authenticated, notify]);
 
   const handleRestoreRememberedPmtiles = useCallback(async () => {
     if (!rememberedPmtiles) return;
@@ -221,10 +297,33 @@ export default function App() {
       );
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      // Fallback smoothly inside restricted iframes (e.g. SecurityError)
       fileInputRef.current?.click();
     }
   }, [notify]);
+
+  const handleActivateServerPmtiles = useCallback(
+    async (tileUrl: string, filename: string) => {
+      try {
+        const updated = await api.updateBasemapConfig({ mode: 'pmtiles', pmtilesUrl: tileUrl });
+        setLocalPmtilesFile(null);
+        setBasemapConfig({ ...updated, tileSourceLabel: `PMTiles Server (${filename})` });
+        setPmtilesDraftMode('pmtiles');
+        setPmtilesDraftUrl(tileUrl);
+        try {
+          localStorage.setItem(
+            'andalasgeo-basemap',
+            JSON.stringify({ mode: 'pmtiles', pmtilesUrl: tileUrl })
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        notify(`Basemap dialihkan ke ${filename}`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal mengaktifkan PMTiles', 'error');
+      }
+    },
+    [notify]
+  );
 
   const handleSaveBasemap = async () => {
     if (pmtilesDraftMode === 'pmtiles' && localPmtilesFile) {
@@ -265,6 +364,37 @@ export default function App() {
       notify(err instanceof Error ? err.message : 'URL PMTiles tidak valid', 'error');
     }
   };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+        <div className="flex items-center gap-2.5 text-sm text-[#475569]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+          <span>Memeriksa sesi AndalasGeo...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authStatus?.authenticated) {
+    return (
+      <LoginView
+        authStatus={
+          authStatus || {
+            setupRequired: false,
+            authenticated: false,
+            user: null,
+            driver: 'memory',
+            sessionTtlHours: 12,
+            maxUploadMb: 500,
+            envConfigured: false,
+          }
+        }
+        initialError={authError}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
   const activeNavLabel = NAV_ITEMS.find((i) => i.id === activeView)?.label || 'Peta & Routing';
 
@@ -322,9 +452,21 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#E2E8F0] text-xs text-[#64748B] space-y-1">
-          <div className="font-medium text-[#0F172A]">Jabodetabek Logistik</div>
-          <div>53 hub · 96 ruas arteri & tol</div>
+        <div className="p-4 border-t border-[#E2E8F0] space-y-3">
+          <div className="text-xs text-[#64748B] space-y-0.5">
+            <div className="font-medium text-[#0F172A] truncate" title={authStatus.user?.email}>
+              {authStatus.user?.email}
+            </div>
+            <div>Administrator · 53 hub lokal</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#475569] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Keluar
+          </button>
         </div>
       </aside>
 
@@ -419,10 +561,12 @@ export default function App() {
               rememberedPmtilesName={!localPmtilesFile ? rememberedPmtiles?.name || null : null}
               onRestoreRememberedPmtiles={handleRestoreRememberedPmtiles}
               mapStyleTheme={mapStyleTheme}
+              onActivateServerPmtiles={handleActivateServerPmtiles}
               onRefreshLayers={refreshLayers}
               onNotify={notify}
             />
           )}
+          {activeView === 'keys' && <ApiKeysView onNotify={notify} />}
           {activeView === 'analytics' && <AnalyticsView />}
           {activeView === 'monitoring' && <MonitoringView onNotify={notify} />}
           {activeView === 'docs' && <ApiDocsView />}
@@ -514,6 +658,16 @@ export default function App() {
                         className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-[#0F766E] text-white hover:bg-[#115E59]"
                       >
                         Pilih File .pmtiles
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBasemapModalOpen(false);
+                          setActiveView('layers');
+                        }}
+                        className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-white border border-[#E2E8F0] text-[#0F172A] hover:bg-[#F1F5F9]"
+                      >
+                        Upload ke Server (maks {authStatus.maxUploadMb} MB)
                       </button>
                       {!localPmtilesFile && rememberedPmtiles && (
                         <button

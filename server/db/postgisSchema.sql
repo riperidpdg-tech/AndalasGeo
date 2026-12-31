@@ -46,6 +46,31 @@ CREATE TABLE IF NOT EXISTS custom_layer_features (
 CREATE INDEX IF NOT EXISTS idx_layer_features_geom_gist ON custom_layer_features USING GIST (geom);
 CREATE INDEX IF NOT EXISTS idx_layer_features_layer_id ON custom_layer_features (layer_id);
 
+-- Authentication & API Key Management
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('admin')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_login_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  rate_limit_per_minute INTEGER NOT NULL DEFAULT 60 CHECK (rate_limit_per_minute BETWEEN 5 AND 6000),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+  request_count BIGINT NOT NULL DEFAULT 0,
+  last_used_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_keys_status ON api_keys (status);
+
 -- Example parameterized PostGIS radius search query:
 -- SELECT id, name, address, district, city, category, postal_code,
 --        ST_X(geom) AS lng, ST_Y(geom) AS lat,

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, ExternalLink, Play } from 'lucide-react';
+import { getAuthToken } from '../lib/api';
 
 interface EndpointDef {
   id: string;
@@ -107,7 +108,10 @@ const SDK_SNIPPETS: Record<string, { label: string; code: string }> = {
     label: 'TypeScript / JS',
     code: `import { AndalasGeoClient } from '@andalasgeo/sdk';
 
-const geo = new AndalasGeoClient({ baseUrl: 'http://localhost:3000/api/v1' });
+const geo = new AndalasGeoClient({
+  baseUrl: 'http://localhost:3000/api/v1',
+  apiKey: 'agk_live_GANTI_DENGAN_KEY_ANDA',
+});
 
 const route = await geo.route({
   waypoints: [
@@ -123,7 +127,10 @@ console.log(\`Jarak: \${(route.distanceMeters / 1000).toFixed(1)} km\`);`,
     label: 'Python',
     code: `from andalasgeo import AndalasGeoClient
 
-client = AndalasGeoClient("http://localhost:3000/api/v1")
+client = AndalasGeoClient(
+    "http://localhost:3000/api/v1",
+    api_key="agk_live_GANTI_DENGAN_KEY_ANDA",
+)
 
 route = client.route(
     waypoints=[
@@ -139,7 +146,10 @@ print(f"Durasi: {round(route['durationSeconds'] / 60)} menit")`,
     label: 'Dart / Flutter',
     code: `import 'package:andalasgeo_sdk/andalasgeo_sdk.dart';
 
-final client = AndalasGeoClient(baseUrl: 'http://localhost:3000/api/v1');
+final client = AndalasGeoClient(
+  baseUrl: 'http://localhost:3000/api/v1',
+  apiKey: 'agk_live_GANTI_DENGAN_KEY_ANDA',
+);
 
 final suggestions = await client.autocomplete('sudirman', limit: 5);
 for (final poi in suggestions) {
@@ -148,7 +158,10 @@ for (final poi in suggestions) {
   },
   kotlin: {
     label: 'Kotlin / Android',
-    code: `val client = AndalasGeoClient("http://localhost:3000/api/v1")
+    code: `val client = AndalasGeoClient(
+    baseUrl = "http://localhost:3000/api/v1",
+    apiKey = "agk_live_GANTI_DENGAN_KEY_ANDA"
+)
 
 val route = client.calculateRoute(
     waypoints = listOf(
@@ -164,8 +177,13 @@ println("Est. biaya: Rp \${route.estimatedCostIdr}")`,
 export const ApiDocsView: React.FC = () => {
   const [selectedId, setSelectedId] = useState('route');
   const [bodyText, setBodyText] = useState(ENDPOINTS[0].defaultBody || '');
+  const [testApiKey, setTestApiKey] = useState('');
   const [responseText, setResponseText] = useState('');
-  const [responseMeta, setResponseMeta] = useState<{ status: number; ms: number } | null>(null);
+  const [responseMeta, setResponseMeta] = useState<{
+    status: number;
+    ms: number;
+    rateLimit?: string;
+  } | null>(null);
   const [running, setRunning] = useState(false);
 
   const [sdkLang, setSdkLang] = useState('typescript');
@@ -184,13 +202,29 @@ export const ApiDocsView: React.FC = () => {
     setRunning(true);
     const start = performance.now();
     try {
+      const headers: Record<string, string> = {};
+      if (selected.method === 'POST') headers['Content-Type'] = 'application/json';
+      const trimmedKey = testApiKey.trim();
+      if (trimmedKey) {
+        headers['X-API-Key'] = trimmedKey;
+      } else {
+        const token = getAuthToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+
       const res = await fetch(selected.path, {
         method: selected.method,
-        headers: selected.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+        headers,
         body: selected.method === 'POST' ? bodyText : undefined,
       });
+      const limit = res.headers.get('x-ratelimit-limit');
+      const remaining = res.headers.get('x-ratelimit-remaining');
       const json = await res.json();
-      setResponseMeta({ status: res.status, ms: Math.round(performance.now() - start) });
+      setResponseMeta({
+        status: res.status,
+        ms: Math.round(performance.now() - start),
+        rateLimit: limit && remaining !== null ? `${remaining}/${limit} req` : undefined,
+      });
       setResponseText(JSON.stringify(json, null, 2));
     } catch (err) {
       setResponseMeta({ status: 0, ms: Math.round(performance.now() - start) });
@@ -213,7 +247,7 @@ export const ApiDocsView: React.FC = () => {
         <div>
           <h2 className="text-lg font-semibold text-[#0F172A]">Dokumentasi Swagger / OpenAPI 3.1 & SDK</h2>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Uji endpoint AndalasGeo langsung dari browser dan salin integrasi SDK multiplatform.
+            Uji endpoint dengan sesi aktif atau header <span className="font-mono">X-API-Key</span> eksternal.
           </p>
         </div>
         <a
@@ -280,6 +314,19 @@ export const ApiDocsView: React.FC = () => {
             </button>
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-[#475569] mb-1.5">
+              Header <span className="font-mono">X-API-Key</span> (opsional — kosongkan untuk memakai sesi login aktif)
+            </label>
+            <input
+              type="text"
+              value={testApiKey}
+              onChange={(e) => setTestApiKey(e.target.value)}
+              placeholder="agk_live_..."
+              className="w-full px-3 py-2 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+            />
+          </div>
+
           {selected.method === 'POST' && (
             <div>
               <label className="block text-xs font-medium text-[#475569] mb-1.5">Request Body (JSON)</label>
@@ -304,6 +351,7 @@ export const ApiDocsView: React.FC = () => {
                   }`}
                 >
                   HTTP {responseMeta.status} · {responseMeta.ms} ms
+                  {responseMeta.rateLimit ? ` · Sisa ${responseMeta.rateLimit}` : ''}
                 </span>
               )}
             </div>

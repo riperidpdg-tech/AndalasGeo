@@ -1,6 +1,11 @@
 import {
   AnalyticsSnapshot,
+  ApiKeyRecord,
+  AuthSessionResponse,
+  AuthStatus,
+  AuthUser,
   BasemapConfig,
+  CreatedApiKeyResponse,
   CustomLayer,
   GeoJsonFeatureCollection,
   GraphNode,
@@ -13,21 +18,216 @@ import {
   PoiItem,
   RouteRequest,
   RouteResponse,
+  UploadedDatasetRecord,
 } from '../shared/types';
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+// Keep session bearer token strictly in JS memory (never localStorage/sessionStorage)
+let sessionToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  sessionToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return sessionToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (extra) {
+    if (extra instanceof Headers) {
+      extra.forEach((v, k) => {
+        headers[k] = v;
+      });
+    } else if (Array.isArray(extra)) {
+      for (const [k, v] of extra) headers[k] = v;
+    } else {
+      Object.assign(headers, extra);
+    }
+  }
+  if (sessionToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${sessionToken}`;
+  }
+  return headers;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit, skipAuthRedirect = false): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
+    headers: buildAuthHeaders({
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers || {}),
+    }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && !skipAuthRedirect && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     throw new Error((body as { error?: string }).error || `Permintaan gagal (${res.status})`);
   }
   return body as T;
 }
 
+export interface UploadProgressInfo {
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  bytesPerSecond: number;
+}
+
+export interface UploadTaskHandle {
+  promise: Promise<{ dataset: UploadedDatasetRecord }>;
+  abort: () => void;
+}
+
 export const api = {
+  // Authentication
+  getAuthStatus: () => requestJson<AuthStatus>('/api/v1/auth/status', undefined, true),
+
+  setupAdmin: (payload: { email: string; password: string }) =>
+    requestJson<AuthSessionResponse>(
+      '/api/v1/auth/setup',
+      { method: 'POST', body: JSON.stringify(payload) },
+      true
+    ),
+
+  login: (payload: { email: string; password: string }) =>
+    requestJson<AuthSessionResponse>(
+      '/api/v1/auth/login',
+      { method: 'POST', body: JSON.stringify(payload) },
+      true
+    ),
+
+  getMe: () => requestJson<{ user: AuthUser }>('/api/v1/auth/me'),
+
+  logout: () =>
+    requestJson<{ loggedOut: boolean }>('/api/v1/auth/logout', { method: 'POST' }, true),
+
+  // API Key Management
+  listApiKeys: () => requestJson<{ keys: ApiKeyRecord[] }>('/api/v1/keys'),
+
+  createApiKey: (payload: {
+    name: string;
+    rateLimitPerMinute: number;
+    expiresInDays?: number | null;
+  }) =>
+    requestJson<CreatedApiKeyResponse>('/api/v1/keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateApiKey: (
+    id: string,
+    payload: { name?: string; status?: 'active' | 'revoked'; rateLimitPerMinute?: number }
+  ) =>
+    requestJson<{ key: ApiKeyRecord }>(`/api/v1/keys/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteApiKey: (id: string) =>
+    requestJson<{ deleted: boolean; id: string }>(`/api/v1/keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Streaming Dataset Uploads (up to 500 MB)
+  listUploads: () =>
+    requestJson<{ maxUploadMb: number; datasets: UploadedDatasetRecord[] }>('/api/v1/uploads'),
+
+  deleteUpload: (filename: string) =>
+    requestJson<{ deleted: boolean; filename: string }>(
+      `/api/v1/uploads/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' }
+    ),
+
+  uploadDataset: (
+    file: File,
+    options?: {
+      layerName?: string;
+      layerColor?: string;
+      onProgress?: (info: UploadProgressInfo) => void;
+    }
+  ): UploadTaskHandle => {
+    const xhr = new XMLHttpRequest();
+    const promise = new Promise<{ dataset: UploadedDatasetRecord }>((resolve, reject) => {
+      const formData = new FormData();
+      if (options?.layerName) formData.append('layerName', options.layerName);
+      if (options?.layerColor) formData.append('layerColor', options.layerColor);
+      formData.append('file', file, file.name);
+
+      const startedAt = performance.now();
+
+      xhr.upload.onprogress = (evt) => {
+        if (!evt.lengthComputable) return;
+        const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        options?.onProgress?.({
+          loadedBytes: evt.loaded,
+          totalBytes: evt.total,
+          percent: Math.min(100, Math.round((evt.loaded / evt.total) * 100)),
+          bytesPerSecond: evt.loaded / elapsedSec,
+        });
+      };
+
+      xhr.onload = () => {
+        let parsed: { dataset?: UploadedDatasetRecord; error?: string } = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          parsed = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.dataset) {
+          resolve({ dataset: parsed.dataset });
+          return;
+        }
+        if (xhr.status === 401 && unauthorizedHandler) {
+          unauthorizedHandler();
+        }
+        reject(new Error(parsed.error || `Upload gagal (HTTP ${xhr.status})`));
+      };
+
+      xhr.onerror = () => reject(new Error('Koneksi terputus saat mengunggah file.'));
+      xhr.onabort = () => reject(new Error('Upload dibatalkan.'));
+
+      xhr.open('POST', '/api/v1/uploads', true);
+      if (sessionToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${sessionToken}`);
+      }
+      xhr.send(formData);
+    });
+
+    return {
+      promise,
+      abort: () => xhr.abort(),
+    };
+  },
+
+  // Authenticated Layer Export (Blob download with Bearer header)
+  exportLayerBlob: async (id: string, fallbackName: string) => {
+    const res = await fetch(`/api/v1/layers/${encodeURIComponent(id)}/export`, {
+      headers: buildAuthHeaders(),
+    });
+    if (!res.ok) {
+      if (res.status === 401 && unauthorizedHandler) unauthorizedHandler();
+      throw new Error(`Gagal mengekspor layer (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${fallbackName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'layer'}.geojson`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  // Geospatial APIs
   getNetwork: () =>
     requestJson<{
       nodes: GraphNode[];

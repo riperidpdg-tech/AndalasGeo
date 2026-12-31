@@ -202,7 +202,13 @@ export interface EventRecord {
     | 'layer.imported'
     | 'layer.deleted'
     | 'cache.hit'
-    | 'cache.miss';
+    | 'cache.miss'
+    | 'auth.login'
+    | 'auth.logout'
+    | 'apikey.created'
+    | 'apikey.revoked'
+    | 'dataset.uploaded'
+    | 'dataset.deleted';
   service: string;
   summary: string;
   durationMs: number;
@@ -294,4 +300,55 @@ export interface BasemapConfig {
   tileSourceLabel: string;
   localPmtilesAvailable?: boolean;
   tileSearchPaths?: string[];
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: 'admin';
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface AuthStatus {
+  setupRequired: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+  driver: 'memory' | 'postgres';
+  sessionTtlHours: number;
+  maxUploadMb: number;
+  envConfigured: boolean;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  expiresAt: string;
+  user: AuthUser;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  rateLimitPerMinute: number;
+  status: 'active' | 'revoked';
+  requestCount: number;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export interface CreatedApiKeyResponse {
+  key: ApiKeyRecord;
+  secret: string;
+}
+
+export interface UploadedDatasetRecord {
+  filename: string;
+  type: 'geojson' | 'pmtiles' | 'osm-pbf';
+  sizeBytes: number;
+  uploadedAt: string;
+  tileUrl?: string;
+  importedLayerId?: string;
+  importedFeatureCount?: number;
 }

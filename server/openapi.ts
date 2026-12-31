@@ -12,7 +12,26 @@ export const OPENAPI_SPEC = {
   servers: [
     { url: '/api/v1', description: 'Server Aktif (Mode Demo / Produksi)' },
   ],
+  components: {
+    securitySchemes: {
+      BearerAuth: {
+        type: 'http',
+        scheme: 'bearer',
+        description: 'Token sesi login admin dashboard (ags_...)',
+      },
+      ApiKeyAuth: {
+        type: 'apiKey',
+        in: 'header',
+        name: 'X-API-Key',
+        description: 'API key klien eksternal (agk_live_...) dengan rate limit per menit',
+      },
+    },
+  },
+  security: [{ BearerAuth: [] }, { ApiKeyAuth: [] }],
   tags: [
+    { name: 'Autentikasi', description: 'Setup awal, login, sesi admin, dan logout' },
+    { name: 'API Keys', description: 'Manajemen API key klien eksternal dan rate limit' },
+    { name: 'Upload Dataset', description: 'Streaming upload file produksi hingga 500 MB (GeoJSON, PMTiles, OSM PBF)' },
     { name: 'Routing', description: 'Kalkulasi rute tercepat A* dengan profil kendaraan' },
     { name: 'Matrix & Optimasi', description: 'Matriks N×M jarak/waktu dan solver VRP 2-opt' },
     { name: 'Geocode & POI', description: 'Forward/reverse geocode, autocomplete, dan radius POI' },
@@ -20,6 +39,68 @@ export const OPENAPI_SPEC = {
     { name: 'Observability', description: 'Analitik, monitoring real-time, event bus, Prometheus' },
   ],
   paths: {
+    '/auth/status': {
+      get: {
+        tags: ['Autentikasi'],
+        summary: 'Status autentikasi dan kebutuhan setup admin awal',
+        security: [],
+        responses: { '200': { description: 'Status setup dan sesi aktif' } },
+      },
+    },
+    '/auth/setup': {
+      post: {
+        tags: ['Autentikasi'],
+        summary: 'Buat akun admin pertama kali (terkunci setelah digunakan)',
+        security: [],
+        responses: {
+          '201': { description: 'Akun admin berhasil dibuat dan sesi aktif dikembalikan' },
+          '409': { description: 'Akun admin sudah dikonfigurasi' },
+        },
+      },
+    },
+    '/auth/login': {
+      post: {
+        tags: ['Autentikasi'],
+        summary: 'Login email dan password untuk memperoleh token sesi Bearer',
+        security: [],
+        responses: {
+          '200': { description: 'Login berhasil' },
+          '401': { description: 'Kredensial tidak valid' },
+        },
+      },
+    },
+    '/keys': {
+      get: {
+        tags: ['API Keys'],
+        summary: 'Daftar seluruh API key eksternal (hanya admin sesi)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Array metadata API key tanpa secret penuh' } },
+      },
+      post: {
+        tags: ['API Keys'],
+        summary: 'Buat API key baru (secret penuh hanya dikembalikan satu kali)',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'API key berhasil dibuat' } },
+      },
+    },
+    '/uploads': {
+      get: {
+        tags: ['Upload Dataset'],
+        summary: 'Daftar file dataset produksi di server',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Daftar dataset dan batas ukuran upload MB' } },
+      },
+      post: {
+        tags: ['Upload Dataset'],
+        summary: 'Streaming upload GeoJSON, PMTiles, atau OSM PBF hingga MAX_UPLOAD_MB (default 500 MB)',
+        security: [{ BearerAuth: [] }],
+        responses: {
+          '201': { description: 'File berhasil divalidasi dan disimpan secara atomik' },
+          '400': { description: 'Ekstensi atau header file tidak valid' },
+          '413': { description: 'Ukuran file melebihi batas MAX_UPLOAD_MB' },
+        },
+      },
+    },
     '/route': {
       post: {
         tags: ['Routing'],

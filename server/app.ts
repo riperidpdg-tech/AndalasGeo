@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { BasemapConfig, PoiCategory } from '../src/shared/types.js';
 import { LOGISTICS_PRESETS } from './data/jabodetabekGraph.js';
 import { OPENAPI_SPEC } from './openapi.js';
+import { authService } from './services/authService.js';
 import { cacheService } from './services/cacheService.js';
 import { eventBus } from './services/eventBus.js';
 import { isSafeExternalUrl, isValidCoord } from './services/geoMath.js';
@@ -14,6 +15,34 @@ import { metricsService } from './services/metricsService.js';
 import { fetchOsrmRoute } from './services/osrmService.js';
 import { routingEngine } from './services/routingEngine.js';
 import { spatialStore } from './services/spatialStore.js';
+import {
+  deleteUploadedDataset,
+  handleStreamingDatasetUpload,
+  listUploadedDatasets,
+  UploadError,
+} from './services/uploadService.js';
+
+const authSetupSchema = z.object({
+  email: z.string().trim().email('Format email tidak valid').max(160),
+  password: z.string().min(8, 'Password minimal 8 karakter').max(128),
+});
+
+const authLoginSchema = z.object({
+  email: z.string().trim().email('Format email tidak valid').max(160),
+  password: z.string().min(1, 'Password wajib diisi').max(128),
+});
+
+const createApiKeySchema = z.object({
+  name: z.string().trim().min(2, 'Nama API key minimal 2 karakter').max(80),
+  rateLimitPerMinute: z.number().int().min(5).max(6000).default(60),
+  expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
+});
+
+const updateApiKeySchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  status: z.enum(['active', 'revoked']).optional(),
+  rateLimitPerMinute: z.number().int().min(5).max(6000).optional(),
+});
 
 const coordSchema = z.object({
   lng: z.number().finite().min(-180).max(180),
@@ -92,6 +121,25 @@ function hashKey(prefix: string, payload: unknown): string {
   return `${prefix}:${digest}`;
 }
 
+function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  return match ? match[1].trim() : null;
+}
+
+function extractApiKeyHeader(req: Request): string | null {
+  const headerKey = req.headers['x-api-key'];
+  if (typeof headerKey === 'string' && headerKey.trim()) {
+    return headerKey.trim();
+  }
+  const bearer = extractBearerToken(req);
+  if (bearer && bearer.startsWith('agk_')) {
+    return bearer;
+  }
+  return null;
+}
+
 export function createApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -138,7 +186,8 @@ export function createApp(): express.Express {
     cors({
       origin: allowedOrigins.length > 0 ? allowedOrigins : true,
       methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
+      exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
     })
   );
 
@@ -162,7 +211,75 @@ export function createApp(): express.Express {
     next();
   });
 
-  // Health & Prometheus scrape endpoints
+  // Auth middleware helpers
+  const requireSessionAdmin = async (req: Request, res: Response, next: NextFunction) => {
+    await authService.ensureReady();
+    const token = extractBearerToken(req);
+    if (!token || !token.startsWith('ags_')) {
+      res.status(401).json({ error: 'Sesi login admin diperlukan.' });
+      return;
+    }
+    const user = authService.verifySession(token);
+    if (!user) {
+      res.status(401).json({ error: 'Sesi telah berakhir atau tidak valid. Silakan login kembali.' });
+      return;
+    }
+    (req as Request & { authUser?: typeof user }).authUser = user;
+    next();
+  };
+
+  const requireAuthOrApiKey = async (req: Request, res: Response, next: NextFunction) => {
+    await authService.ensureReady();
+
+    // 1. Check dashboard session Bearer token
+    const bearer = extractBearerToken(req);
+    if (bearer && bearer.startsWith('ags_')) {
+      const user = authService.verifySession(bearer);
+      if (user) {
+        (req as Request & { authUser?: typeof user }).authUser = user;
+        next();
+        return;
+      }
+      res.status(401).json({ error: 'Sesi telah berakhir atau tidak valid. Silakan login kembali.' });
+      return;
+    }
+
+    // 2. Check external client API key (X-API-Key or Bearer agk_...)
+    const rawKey = extractApiKeyHeader(req);
+    if (rawKey) {
+      const auth = authService.authenticateApiKey(rawKey);
+      if (!auth.key) {
+        const msg =
+          auth.reason === 'revoked'
+            ? 'API key telah dicabut.'
+            : auth.reason === 'expired'
+              ? 'API key telah kedaluwarsa.'
+              : 'API key tidak valid.';
+        res.status(401).json({ error: msg });
+        return;
+      }
+
+      if (auth.rateLimit) {
+        res.setHeader('X-RateLimit-Limit', String(auth.rateLimit.limit));
+        res.setHeader('X-RateLimit-Remaining', String(auth.rateLimit.remaining));
+        res.setHeader('X-RateLimit-Reset', String(auth.rateLimit.resetUnixSeconds));
+        if (!auth.rateLimit.allowed) {
+          res.status(429).json({
+            error: `Batas laju API key terlampaui (${auth.rateLimit.limit} request/menit). Coba lagi setelah reset.`,
+          });
+          return;
+        }
+      }
+      next();
+      return;
+    }
+
+    res.status(401).json({
+      error: 'Autentikasi diperlukan. Login melalui aplikasi atau sertakan header X-API-Key.',
+    });
+  };
+
+  // Health & Prometheus scrape endpoints (public)
   app.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
@@ -181,18 +298,184 @@ export function createApp(): express.Express {
     }
   });
 
-  // OpenAPI 3.1 Specification
+  // OpenAPI 3.1 Specification (public)
   app.get('/api/v1/openapi.json', (_req, res) => {
     res.json(OPENAPI_SPEC);
   });
 
-  // Network graph & presets for interactive map
-  app.get('/api/v1/network', (_req, res) => {
-    res.json({
-      nodes: routingEngine.getNodes(),
-      edges: routingEngine.getNetworkGeoJson(),
-      presets: LOGISTICS_PRESETS,
+  // Authentication Endpoints
+  app.get('/api/v1/auth/status', async (req, res) => {
+    const token = extractBearerToken(req);
+    const status = await authService.getStatus(token);
+    res.json(status);
+  });
+
+  app.post('/api/v1/auth/setup', async (req, res) => {
+    const parsed = authSetupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Email atau password tidak valid.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+    try {
+      const session = await authService.setupInitialAdmin(parsed.data.email, parsed.data.password);
+      eventBus.publish({
+        type: 'auth.login',
+        service: 'auth-service',
+        summary: `Akun admin awal dibuat (${session.user.email})`,
+        durationMs: 1.5,
+      });
+      res.status(201).json(session);
+    } catch (err) {
+      res.status(409).json({
+        error: err instanceof Error ? err.message : 'Akun admin sudah dikonfigurasi.',
+      });
+    }
+  });
+
+  app.post('/api/v1/auth/login', async (req, res) => {
+    const parsed = authLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Email dan password wajib diisi.',
+      });
+      return;
+    }
+    const session = await authService.login(parsed.data.email, parsed.data.password);
+    if (!session) {
+      res.status(401).json({ error: 'Email atau password salah.' });
+      return;
+    }
+    eventBus.publish({
+      type: 'auth.login',
+      service: 'auth-service',
+      summary: `Admin masuk (${session.user.email})`,
+      durationMs: 1.1,
     });
+    res.json(session);
+  });
+
+  app.get('/api/v1/auth/me', requireSessionAdmin, (req, res) => {
+    const user = (req as Request & { authUser?: unknown }).authUser;
+    res.json({ user });
+  });
+
+  app.post('/api/v1/auth/logout', requireSessionAdmin, (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      authService.revokeSession(token);
+    }
+    eventBus.publish({
+      type: 'auth.logout',
+      service: 'auth-service',
+      summary: 'Sesi admin ditutup',
+      durationMs: 0.4,
+    });
+    res.json({ loggedOut: true });
+  });
+
+  // API Key Management (admin session only)
+  app.get('/api/v1/keys', requireSessionAdmin, async (_req, res) => {
+    const keys = await authService.listApiKeys();
+    res.json({ keys });
+  });
+
+  app.post('/api/v1/keys', requireSessionAdmin, async (req, res) => {
+    const parsed = createApiKeySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Payload API key tidak valid.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+    const created = await authService.createApiKey(parsed.data);
+    eventBus.publish({
+      type: 'apikey.created',
+      service: 'auth-service',
+      summary: `API key "${created.key.name}" dibuat (${created.key.rateLimitPerMinute}/mnt)`,
+      durationMs: 1.0,
+    });
+    res.status(201).json(created);
+  });
+
+  app.patch('/api/v1/keys/:id', requireSessionAdmin, async (req, res) => {
+    const parsed = updateApiKeySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Pembaruan API key tidak valid.', details: parsed.error.flatten() });
+      return;
+    }
+    const updated = await authService.updateApiKey(req.params.id, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'API key tidak ditemukan.' });
+      return;
+    }
+    if (parsed.data.status === 'revoked') {
+      eventBus.publish({
+        type: 'apikey.revoked',
+        service: 'auth-service',
+        summary: `API key "${updated.name}" dicabut`,
+        durationMs: 0.6,
+      });
+    }
+    res.json({ key: updated });
+  });
+
+  app.delete('/api/v1/keys/:id', requireSessionAdmin, async (req, res) => {
+    const ok = await authService.deleteApiKey(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'API key tidak ditemukan.' });
+      return;
+    }
+    res.json({ deleted: true, id: req.params.id });
+  });
+
+  // Streaming Dataset Uploads (up to MAX_UPLOAD_MB, default 500 MB — admin session only)
+  app.get('/api/v1/uploads', requireSessionAdmin, (_req, res) => {
+    const datasets = listUploadedDatasets(tileDirs);
+    res.json({
+      maxUploadMb: authService.getMaxUploadMb(),
+      datasets,
+    });
+  });
+
+  app.post('/api/v1/uploads', requireSessionAdmin, async (req, res) => {
+    const start = performance.now();
+    const maxMb = authService.getMaxUploadMb();
+    const maxBytes = maxMb * 1024 * 1024;
+    try {
+      const dataset = await handleStreamingDatasetUpload(req, maxBytes);
+      eventBus.publish({
+        type: 'dataset.uploaded',
+        service: 'upload-service',
+        summary: `Dataset ${dataset.filename} (${(dataset.sizeBytes / (1024 * 1024)).toFixed(2)} MB) diunggah`,
+        durationMs: Number((performance.now() - start).toFixed(2)),
+      });
+      res.status(201).json({ dataset });
+    } catch (err) {
+      if (err instanceof UploadError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memproses upload.' });
+    }
+  });
+
+  app.delete('/api/v1/uploads/:filename', requireSessionAdmin, (req, res) => {
+    const removed = deleteUploadedDataset(req.params.filename, tileDirs);
+    if (!removed) {
+      res.status(404).json({ error: 'Dataset tidak ditemukan atau nama file tidak valid.' });
+      return;
+    }
+    eventBus.publish({
+      type: 'dataset.deleted',
+      service: 'upload-service',
+      summary: `Dataset ${req.params.filename} dihapus`,
+      durationMs: 0.7,
+    });
+    res.json({ deleted: true, filename: req.params.filename });
   });
 
   // HTTP Range-capable PMTiles endpoint (supports /tiles/:filename and /data/:filename for Docker mounts)
@@ -241,13 +524,25 @@ export function createApp(): express.Express {
   app.get('/tiles/:filename', servePmtilesRange);
   app.get('/data/:filename', servePmtilesRange);
 
+  // Protect all geospatial & observability endpoints with Session OR API Key (+ rate limit)
+  app.use('/api/v1', requireAuthOrApiKey);
+
+  // Network graph & presets for interactive map
+  app.get('/api/v1/network', (_req, res) => {
+    res.json({
+      nodes: routingEngine.getNodes(),
+      edges: routingEngine.getNetworkGeoJson(),
+      presets: LOGISTICS_PRESETS,
+    });
+  });
+
   // Basemap configuration (PMTiles / OSM PBF)
   app.get('/api/v1/config/basemap', (_req, res) => {
     const localPmtilesAvailable = Boolean(resolveLocalTile('indonesia.pmtiles'));
     res.json({ ...basemapConfig, localPmtilesAvailable, tileSearchPaths: tileDirs });
   });
 
-  app.post('/api/v1/config/basemap', (req, res) => {
+  app.post('/api/v1/config/basemap', requireSessionAdmin, (req, res) => {
     const parsed = basemapUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Konfigurasi basemap tidak valid', details: parsed.error.flatten() });
@@ -588,7 +883,7 @@ export function createApp(): express.Express {
   });
 
   // Cache clear helper for testing / admin
-  app.post('/api/v1/cache/flush', (_req, res) => {
+  app.post('/api/v1/cache/flush', requireSessionAdmin, (_req, res) => {
     cacheService.clear();
     res.json({ flushed: true, stats: cacheService.getStats() });
   });

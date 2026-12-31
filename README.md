@@ -96,6 +96,21 @@ kubectl apply -f k8s/andalasgeo.yaml
 | `GET` | `/api/v1/analytics` | Ringkasan analitik operasional |
 | `GET` | `/api/v1/metrics/snapshot` | Metrik real-time CPU, memory, latency |
 | `GET` | `/metrics` | Exposition format Prometheus |
+| `POST` | `/api/v1/auth/login` | Login admin lokal email & password |
+| `GET/POST` | `/api/v1/keys` | Kelola API key eksternal (`X-API-Key` + rate limit) |
+| `GET/POST` | `/api/v1/uploads` | Upload streaming hingga 500 MB (`.geojson`, `.pmtiles`, `.osm.pbf`) |
+
+---
+
+## Autentikasi, API Key & Upload 500 MB
+
+1. **Login & Setup Awal**: Isi `ADMIN_EMAIL` dan `ADMIN_PASSWORD` di `.env` produksi. Jika dikosongkan, halaman login otomatis menampilkan formulir **Setup Admin Pertama Kali** yang langsung terkunci setelah akun dibuat.
+2. **Akses Klien Eksternal**: Buat API key di menu **API Keys**, lalu kirim header `X-API-Key: agk_live_...` (atau `Authorization: Bearer agk_live_...`). Setiap key memiliki *rate limit* per menit dengan header `X-RateLimit-Limit`, `X-RateLimit-Remaining`, dan `X-RateLimit-Reset`.
+3. **Batas Upload 500 MB**: Server menerima streaming multipart hingga `MAX_UPLOAD_MB=500`. Di belakang reverse proxy Nginx, pastikan menambahkan konfigurasi:
+   ```nginx
+   client_max_body_size 512M;
+   proxy_request_buffering off;
+   ```
 
 ---
 

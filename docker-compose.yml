@@ -16,8 +16,12 @@ services:
       PMTILES_URL: /tiles/indonesia.pmtiles
       OSM_PBF_PATH: /data/indonesia.osm.pbf
       OSRM_URL: ${OSRM_URL:-https://router.project-osrm.org}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}
     volumes:
-      - ./data:/data:ro
+      - ./data:/data
     depends_on:
       postgis:
         condition: service_healthy

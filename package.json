@@ -16,11 +16,13 @@
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/busboy": "^1.5.5",
     "@types/cors": "^2.8.19",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "@vitejs/plugin-react": "^6.1.1",
     "@vitest/coverage-v8": "^5.1.2",
+    "busboy": "^1.6.0",
     "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
