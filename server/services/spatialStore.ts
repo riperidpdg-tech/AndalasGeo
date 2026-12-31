@@ -77,47 +77,113 @@ function extractGeometryCentroid(geometry: { type: string; coordinates: unknown 
   };
 }
 
+export const DEFAULT_MAX_IMPORT_POIS = 250000;
+
+function readPropString(props: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const val = props[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  }
+  return '';
+}
+
+export function extractSinglePoiFromFeature(
+  layerId: string,
+  layerName: string,
+  feature: GeoJsonFeatureCollection['features'][number],
+  idx: number
+): PoiItem | null {
+  if (!feature || !feature.geometry) return null;
+  const center = extractGeometryCentroid(feature.geometry);
+  if (!center) return null;
+  const props = (feature.properties || {}) as Record<string, unknown>;
+
+  const explicitName = readPropString(props, ['name', 'nama', 'label', 'title', 'ref']);
+  const village = readPropString(props, ['village', 'kelurahan', 'desa', 'wadmkd', 'namobj']);
+  const subDistrict = readPropString(props, [
+    'sub_district',
+    'subdistrict',
+    'kecamatan',
+    'wadmkc',
+    'suburb',
+  ]);
+  const regencyOrCity = readPropString(props, [
+    'city',
+    'kota',
+    'kabupaten',
+    'regency',
+    'wadmkk',
+  ]);
+  const rawDistrict = readPropString(props, ['district']);
+  const province = readPropString(props, ['province', 'provinsi', 'wadmpr']);
+
+  const hasAdminHierarchy = Boolean(village || subDistrict || province);
+  const rawName =
+    explicitName ||
+    village ||
+    subDistrict ||
+    regencyOrCity ||
+    rawDistrict ||
+    province ||
+    `${layerName} #${idx + 1}`;
+  if (!rawName) return null;
+
+  // In Indonesian admin GeoJSON schemas (province/district/sub_district/village),
+  // "sub_district" is kecamatan and "district" is kabupaten/kota.
+  const district = subDistrict || rawDistrict || layerName;
+  const city =
+    regencyOrCity ||
+    (subDistrict || village ? rawDistrict || province : province) ||
+    'Layer Impor';
+
+  const explicitAddress = readPropString(props, ['address', 'alamat', 'description']);
+  let address = explicitAddress;
+  if (!address) {
+    if (hasAdminHierarchy) {
+      const seen = new Set<string>();
+      const parts: string[] = [];
+      for (const candidate of [rawName, village, subDistrict, city, province]) {
+        const clean = candidate.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        parts.push(clean);
+      }
+      address = parts.join(', ');
+    } else {
+      address = `${rawName}, ${city}`;
+    }
+  }
+
+  const postalCode = readPropString(props, ['postalCode', 'kode_pos', 'postcode']);
+
+  return {
+    id: `imp_${layerId}_${idx}`,
+    name: rawName,
+    address,
+    district,
+    city,
+    category: inferFeatureCategory(props),
+    lng: center.lng,
+    lat: center.lat,
+    postalCode,
+    source: 'postgis-import',
+    layerId,
+  };
+}
+
 export function extractPoisFromFeatureCollection(
   layerId: string,
   layerName: string,
   fc: GeoJsonFeatureCollection,
-  maxPois = 25000
+  maxPois = DEFAULT_MAX_IMPORT_POIS
 ): PoiItem[] {
   const extracted: PoiItem[] = [];
   for (let idx = 0; idx < fc.features.length && extracted.length < maxPois; idx += 1) {
-    const feature = fc.features[idx];
-    if (!feature || !feature.geometry) continue;
-    const center = extractGeometryCentroid(feature.geometry);
-    if (!center) continue;
-    const props = (feature.properties || {}) as Record<string, unknown>;
-    const rawName = String(
-      props.name ||
-        props.nama ||
-        props.label ||
-        props.title ||
-        props.ref ||
-        `${layerName} #${idx + 1}`
-    ).trim();
-    if (!rawName) continue;
-
-    const district = String(props.district || props.kecamatan || props.suburb || layerName).trim();
-    const city = String(props.city || props.kota || props.kabupaten || props.province || 'Layer Impor').trim();
-    const address = String(props.address || props.alamat || props.description || `${rawName}, ${city}`).trim();
-    const postalCode = String(props.postalCode || props.kode_pos || props.postcode || '').trim();
-
-    extracted.push({
-      id: `imp_${layerId}_${idx}`,
-      name: rawName,
-      address,
-      district,
-      city,
-      category: inferFeatureCategory(props),
-      lng: center.lng,
-      lat: center.lat,
-      postalCode,
-      source: 'postgis-import',
-      layerId,
-    });
+    const poi = extractSinglePoiFromFeature(layerId, layerName, fc.features[idx], idx);
+    if (poi) extracted.push(poi);
   }
   return extracted;
 }
@@ -153,6 +219,7 @@ export class SpatialStore {
   private driver: 'memory-spatial' | 'postgis' = 'memory-spatial';
   private lastError: string | null = null;
   private readyPromise: Promise<void> | null = null;
+  private postgisImportedPoisCount: number | null = null;
 
   constructor(databaseUrl?: string) {
     if (databaseUrl && databaseUrl.trim().length > 0) {
@@ -336,6 +403,11 @@ export class SpatialStore {
       layerId: r.layer_id ?? undefined,
     }));
 
+    const countRes = await this.pgPool.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM pois WHERE source IN ('import', 'osm-postgis')`
+    );
+    this.postgisImportedPoisCount = countRes.rows[0]?.cnt ?? this.importedPois.length;
+
     // Load uploaded dataset metadata
     const dsRes = await this.pgPool.query<{
       filename: string;
@@ -375,7 +447,10 @@ export class SpatialStore {
       driver: this.driver,
       connected: this.driver === 'postgis',
       customLayersCount: this.layers.filter((l) => l.source !== 'seed').length,
-      importedPoisCount: this.importedPois.length,
+      importedPoisCount:
+        this.driver === 'postgis' && this.postgisImportedPoisCount !== null
+          ? this.postgisImportedPoisCount
+          : this.importedPois.length,
       seedPoisCount: this.seedPois.length,
       uploadedDatasetsCount: this.uploadedMeta.size,
       lastError: this.lastError,
@@ -799,6 +874,7 @@ export class SpatialStore {
   }
 
   async importLayer(input: {
+    layerId?: string;
     name: string;
     description?: string;
     color?: string;
@@ -806,6 +882,7 @@ export class SpatialStore {
     source?: 'import' | 'api';
     totalFeatureCount?: number;
     allFeatures?: GeoJsonFeatureCollection['features'];
+    preExtractedPois?: PoiItem[];
   }): Promise<CustomLayer> {
     await this.ensureReady();
     const previewFeatures = input.data.features.filter((f) => f && f.geometry);
@@ -815,8 +892,9 @@ export class SpatialStore {
     }
 
     const geomTypes = Array.from(new Set(previewFeatures.map((f) => f.geometry.type)));
+    const layerId = input.layerId?.trim() || `layer_${crypto.randomBytes(4).toString('hex')}`;
     const layer: CustomLayer = {
-      id: `layer_${crypto.randomBytes(4).toString('hex')}`,
+      id: layerId,
       name: input.name.trim(),
       description: input.description?.trim() || 'Layer kustom hasil impor GeoJSON.',
       color: input.color && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#0F766E',
@@ -831,12 +909,14 @@ export class SpatialStore {
       },
     };
 
-    const extractedPois = extractPoisFromFeatureCollection(
-      layer.id,
-      layer.name,
-      { type: 'FeatureCollection', features: persistFeatures },
-      25000
-    );
+    const extractedPois =
+      input.preExtractedPois ??
+      extractPoisFromFeatureCollection(
+        layer.id,
+        layer.name,
+        { type: 'FeatureCollection', features: persistFeatures },
+        DEFAULT_MAX_IMPORT_POIS
+      );
 
     if (this.pgPool && this.driver === 'postgis') {
       const client = await this.pgPool.connect();
@@ -858,26 +938,34 @@ export class SpatialStore {
           ]
         );
 
-        for (const feature of persistFeatures) {
+        const FEATURE_BATCH_SIZE = 250;
+        for (let i = 0; i < persistFeatures.length; i += FEATURE_BATCH_SIZE) {
+          const chunk = persistFeatures.slice(i, i + FEATURE_BATCH_SIZE);
+          const params: unknown[] = [];
+          const tuples: string[] = [];
+          for (const feature of chunk) {
+            const base = params.length;
+            params.push(
+              layer.id,
+              JSON.stringify(feature.properties || {}),
+              JSON.stringify(feature.geometry)
+            );
+            tuples.push(`($${base + 1}, $${base + 2}::jsonb, ST_SetSRID(ST_GeomFromGeoJSON($${base + 3}), 4326))`);
+          }
           await client.query(
-            `INSERT INTO custom_layer_features (layer_id, properties, geom)
-             VALUES ($1, $2::jsonb, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326))`,
-            [layer.id, JSON.stringify(feature.properties || {}), JSON.stringify(feature.geometry)]
+            `INSERT INTO custom_layer_features (layer_id, properties, geom) VALUES ${tuples.join(', ')}`,
+            params
           );
         }
 
-        for (const poi of extractedPois) {
-          await client.query(
-            `INSERT INTO pois (id, name, address, district, city, category, postal_code, source, layer_id, geom)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'import', $8, ST_SetSRID(ST_MakePoint($9, $10), 4326))
-             ON CONFLICT (id) DO UPDATE SET
-               name = EXCLUDED.name,
-               address = EXCLUDED.address,
-               district = EXCLUDED.district,
-               city = EXCLUDED.city,
-               category = EXCLUDED.category,
-               geom = EXCLUDED.geom`,
-            [
+        const POI_BATCH_SIZE = 500;
+        for (let i = 0; i < extractedPois.length; i += POI_BATCH_SIZE) {
+          const chunk = extractedPois.slice(i, i + POI_BATCH_SIZE);
+          const params: unknown[] = [];
+          const tuples: string[] = [];
+          for (const poi of chunk) {
+            const base = params.length;
+            params.push(
               poi.id,
               poi.name,
               poi.address,
@@ -887,12 +975,29 @@ export class SpatialStore {
               poi.postalCode,
               layer.id,
               poi.lng,
-              poi.lat,
-            ]
+              poi.lat
+            );
+            tuples.push(
+              `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, 'import', $${base + 8}, ST_SetSRID(ST_MakePoint($${base + 9}, $${base + 10}), 4326))`
+            );
+          }
+          await client.query(
+            `INSERT INTO pois (id, name, address, district, city, category, postal_code, source, layer_id, geom)
+             VALUES ${tuples.join(', ')}
+             ON CONFLICT (id) DO UPDATE SET
+               name = EXCLUDED.name,
+               address = EXCLUDED.address,
+               district = EXCLUDED.district,
+               city = EXCLUDED.city,
+               category = EXCLUDED.category,
+               geom = EXCLUDED.geom`,
+            params
           );
         }
 
         await client.query('COMMIT');
+        this.postgisImportedPoisCount =
+          (this.postgisImportedPoisCount ?? 0) + extractedPois.length;
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         throw new Error(
@@ -930,7 +1035,11 @@ export class SpatialStore {
         await client.query('BEGIN');
         await client.query('DELETE FROM pois WHERE layer_id = $1', [id]);
         await client.query('DELETE FROM custom_layers WHERE id = $1', [id]);
+        const countRes = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM pois WHERE source IN ('import', 'osm-postgis')`
+        );
         await client.query('COMMIT');
+        this.postgisImportedPoisCount = countRes.rows[0]?.cnt ?? 0;
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         throw err;
@@ -1003,6 +1112,7 @@ export class SpatialStore {
     }));
     this.importedPois = [];
     this.uploadedMeta.clear();
+    this.postgisImportedPoisCount = null;
   }
 
   async close(): Promise<void> {

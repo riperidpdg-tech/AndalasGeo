@@ -6,7 +6,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../server/app.js';
 import { authService } from '../server/services/authService.js';
 import { normalizeGeoJsonPayload, parseGeoJsonFileStream } from '../server/services/geoJsonParser.js';
-import { spatialStore } from '../server/services/spatialStore.js';
+import {
+  extractPoisFromFeatureCollection,
+  extractSinglePoiFromFeature,
+  spatialStore,
+} from '../server/services/spatialStore.js';
 import { importExistingGeoJsonDataset } from '../server/services/uploadService.js';
 
 describe('GeoJSON streaming parser, normalization, and upload/import pipeline', () => {
@@ -199,5 +203,90 @@ describe('GeoJSON streaming parser, normalization, and upload/import pipeline', 
 
     await expect(importExistingGeoJsonDataset('missing.geojson', [tmpDir])).rejects.toThrow();
     await expect(importExistingGeoJsonDataset('tiles.pmtiles', [tmpDir])).rejects.toThrow();
+  });
+
+  it('maps Indonesian admin boundary properties (province/district/sub_district/village) and imports >25,000 features without truncation', async () => {
+    const samplePolygonFeature = {
+      type: 'Feature' as const,
+      properties: {
+        province: 'PAPUA BARAT',
+        district: 'TELUK WONDAMA',
+        sub_district: 'RASIEI',
+        village: 'SENDERAWOY',
+      },
+      geometry: {
+        type: 'Polygon' as const,
+        coordinates: [
+          [
+            [134.5599, -2.9078],
+            [134.5093, -2.8958],
+            [134.4711, -2.9408],
+            [134.6544, -2.9391],
+            [134.6503, -2.9058],
+            [134.5599, -2.9078],
+          ],
+        ],
+      },
+    };
+
+    const poi = extractSinglePoiFromFeature('layer_admin', 'Batas Wilayah', samplePolygonFeature, 0);
+    expect(poi).not.toBeNull();
+    expect(poi!.name).toBe('SENDERAWOY');
+    expect(poi!.district).toBe('RASIEI');
+    expect(poi!.city).toBe('TELUK WONDAMA');
+    expect(poi!.address).toBe('SENDERAWOY, RASIEI, TELUK WONDAMA, PAPUA BARAT');
+
+    // Verify extraction does NOT stop at the old 25,000 cap
+    const totalCount = 26500;
+    const bulkFeatures = Array.from({ length: totalCount }, (_, i) => ({
+      type: 'Feature' as const,
+      properties: {
+        province: 'PAPUA BARAT',
+        district: 'TELUK WONDAMA',
+        sub_district: 'RASIEI',
+        village: `DESA_${i}`,
+      },
+      geometry: {
+        type: 'Point' as const,
+        coordinates: [134.4 + (i % 200) * 0.001, -2.9 - Math.floor(i / 200) * 0.001],
+      },
+    }));
+
+    const extracted = extractPoisFromFeatureCollection('layer_bulk', 'Batas RI', {
+      type: 'FeatureCollection',
+      features: bulkFeatures,
+    });
+    expect(extracted.length).toBe(totalCount);
+    expect(extracted[totalCount - 1].name).toBe(`DESA_${totalCount - 1}`);
+
+    // Verify upload streaming path preserves all features above 25,000 and supports search
+    const adminGeoPath = path.join(tmpDir, 'batas-admin-test.geojson');
+    fs.writeFileSync(
+      adminGeoPath,
+      JSON.stringify({
+        type: 'FeatureCollection',
+        features: [samplePolygonFeature, ...bulkFeatures.slice(0, 25500)],
+      }),
+      'utf8'
+    );
+    const imp = await importExistingGeoJsonDataset('batas-admin-test.geojson', [tmpDir]);
+    expect(imp.dataset.importedFeatureCount).toBe(25501);
+    expect(spatialStore.getPostgisStatus().importedPoisCount).toBeGreaterThanOrEqual(25501);
+
+    const search = await request(app)
+      .get('/api/v1/pois?q=SENDERAWOY')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(search.status).toBe(200);
+    expect(search.body.results.some((item: { name: string }) => item.name === 'SENDERAWOY')).toBe(true);
+
+    const rev = await request(app)
+      .get('/api/v1/reverse?lat=-2.9162&lng=134.5675')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(rev.status).toBe(200);
+    expect(rev.body.result.label).toBe('SENDERAWOY');
+
+    if (imp.dataset.importedLayerId) {
+      await spatialStore.deleteLayer(imp.dataset.importedLayerId);
+    }
   });
 });

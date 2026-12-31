@@ -3,14 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Busboy from 'busboy';
 import { Request } from 'express';
-import { UploadedDatasetRecord } from '../../src/shared/types.js';
+import { UploadedDatasetRecord, PoiItem } from '../../src/shared/types.js';
 import { NormalizedFeature, parseGeoJsonFileStream } from './geoJsonParser.js';
 import { osmPbfIndex } from './osmPbfIndex.js';
-import { spatialStore } from './spatialStore.js';
+import {
+  DEFAULT_MAX_IMPORT_POIS,
+  extractSinglePoiFromFeature,
+  spatialStore,
+} from './spatialStore.js';
 
 const PMTILES_MAGIC = Buffer.from('PMTiles', 'ascii');
 const MAX_GEOJSON_PREVIEW_FEATURES = 10000;
-const MAX_GEOJSON_PERSIST_IN_MEMORY_FEATURES = 100000;
+const MAX_GEOJSON_PERSIST_IN_MEMORY_FEATURES = DEFAULT_MAX_IMPORT_POIS;
 
 export type AllowedDatasetType = 'geojson' | 'pmtiles' | 'osm-pbf';
 
@@ -163,13 +167,26 @@ async function importGeoJsonFileIntoStore(
   previewTruncated: boolean;
   center: { lng: number; lat: number } | null;
 }> {
+  const layerId = `layer_${crypto.randomBytes(4).toString('hex')}`;
+  const layerName =
+    options?.layerName?.trim() ||
+    filename.replace(/\.(geo)?json$/i, '').replace(/[-_]+/g, ' ');
+  const shouldCollectFullGeoms = spatialStore.getDriver() === 'postgis';
   const allFeatures: NormalizedFeature[] = [];
+  const extractedPois: PoiItem[] = [];
+  let featureIdx = 0;
+
   const summary = await parseGeoJsonFileStream(filePath, {
     previewLimit: MAX_GEOJSON_PREVIEW_FEATURES,
     onFeature: (feat) => {
-      if (allFeatures.length < MAX_GEOJSON_PERSIST_IN_MEMORY_FEATURES) {
+      if (extractedPois.length < DEFAULT_MAX_IMPORT_POIS) {
+        const poi = extractSinglePoiFromFeature(layerId, layerName, feat, featureIdx);
+        if (poi) extractedPois.push(poi);
+      }
+      if (shouldCollectFullGeoms && allFeatures.length < MAX_GEOJSON_PERSIST_IN_MEMORY_FEATURES) {
         allFeatures.push(feat);
       }
+      featureIdx += 1;
     },
   });
 
@@ -186,9 +203,8 @@ async function importGeoJsonFileIntoStore(
       : `${(sizeBytes / 1024).toFixed(1)} KB`;
 
   const layer = await spatialStore.importLayer({
-    name:
-      options?.layerName?.trim() ||
-      filename.replace(/\.(geo)?json$/i, '').replace(/[-_]+/g, ' '),
+    layerId,
+    name: layerName,
     description:
       summary.skippedInvalid > 0
         ? `Diunggah dari ${filename} (${labelSize}, ${summary.validFeatures} valid, ${summary.skippedInvalid} dilewati)`
@@ -199,7 +215,8 @@ async function importGeoJsonFileIntoStore(
         : '#0369A1',
     source: 'import',
     totalFeatureCount: summary.validFeatures,
-    allFeatures,
+    ...(shouldCollectFullGeoms ? { allFeatures } : {}),
+    preExtractedPois: extractedPois,
     data: {
       type: 'FeatureCollection',
       features: summary.previewFeatures,

@@ -563,16 +563,24 @@ export const LayersGeoJsonView: React.FC<LayersGeoJsonViewProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {ds.type === 'geojson' && !ds.importedLayerId && (
+                      {ds.type === 'geojson' && (
                         <button
                           type="button"
                           onClick={() => void handleImportExistingDataset(ds.filename)}
                           disabled={importingDatasetName === ds.filename}
                           className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0369A1] bg-[#F0F9FF] rounded hover:bg-[#E0F2FE] disabled:opacity-50"
-                          title="Impor file GeoJSON ini ke Custom Layer & PostGIS"
+                          title={
+                            ds.importedLayerId
+                              ? 'Impor ulang file GeoJSON ini ke Custom Layer & PostGIS'
+                              : 'Impor file GeoJSON ini ke Custom Layer & PostGIS'
+                          }
                         >
                           <Database className="w-3 h-3" />
-                          {importingDatasetName === ds.filename ? 'Mengimpor...' : 'Impor'}
+                          {importingDatasetName === ds.filename
+                            ? 'Mengimpor...'
+                            : ds.importedLayerId
+                              ? 'Re-impor'
+                              : 'Impor'}
                         </button>
                       )}
                       {ds.type === 'pmtiles' && ds.tileUrl && onActivateServerPmtiles && (
